@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/swarm.mjs\" session", "timeout": 10 }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Workflow", "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/swarm.mjs\" check", "timeout": 10 }] }
+    ]
+  }
+}

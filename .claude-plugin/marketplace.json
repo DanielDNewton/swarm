@@ -1,0 +1,12 @@
+{
+  "name": "swarm",
+  "description": "The swarm plugin for Claude Code",
+  "owner": { "name": "DanielDNewton" },
+  "plugins": [
+    {
+      "name": "swarm",
+      "source": "./",
+      "description": "Cuts a workflow into many small pieces that start together, when Claude decides that it helps the task"
+    }
+  ]
+}
