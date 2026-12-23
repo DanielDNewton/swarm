@@ -31,8 +31,18 @@ test('a script with the line runs, and the user is told the choice', () => {
   assert.equal(yes.systemMessage, 'Workflow with a swarm: by area, nothing waits')
   assert.equal(yes.hookSpecificOutput.permissionDecision, undefined)
   assert.match(yes.hookSpecificOutput.additionalContext, /by area, nothing waits/)
-  assert.equal(check({ script: '// swarm: no, three fixes' }).systemMessage, 'Workflow without a swarm: three fixes')
-  assert.equal(check({ script: '// swarm: No' }).systemMessage, 'Workflow without a swarm: no reason given')
+  assert.equal(check({ script: '// swarm: no, 3 pieces, three fixes' }).systemMessage, 'Workflow without a swarm: 3 pieces, three fixes')
+})
+
+test('a "no" needs the number of single pieces, and from 15 on a reason that makes more agents useless', () => {
+  const answer = line => {
+    const out = check({ script: `// swarm: ${line}` })
+    return out.hookSpecificOutput.permissionDecision === 'deny' ? out.hookSpecificOutput.permissionDecisionReason : 'runs'
+  }
+  for (const line of ['no', 'No.', 'no, ten groups of files', 'no because six areas are few']) assert.match(answer(line), /does not give the number of single pieces/, line)
+  for (const line of ['no, 45 pieces, they fall into ten groups', 'no, 15 pieces, none of them waits for another']) assert.match(answer(line), /says no to \d+ pieces/, line)
+  for (const line of ['no, 14 pieces, seven agents are enough', 'no, 1 piece, a single fix', 'no, 26 pieces, all go through one database connection', 'no, 41 pieces, one change in all callers',
+    'no, 18 pieces, each waits for the one before', 'no, 24 single pieces, one agent does them in minutes', 'no, 30 pieces, low usage', 'no, 20 pieces, the user asked for none', '45 faults, one agent each']) assert.equal(answer(line), 'runs', line)
 })
 
 test('a split that starts with the word "no" is not read as a refusal', () => {

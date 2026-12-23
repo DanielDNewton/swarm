@@ -2,21 +2,31 @@
 //   node swarm.mjs session   SessionStart hook: prints the rule
 //   node swarm.mjs check     PreToolUse hook on Workflow: refuses a script that does not state the decision,
 //                            and passes the decision on to the user
-// A script states it in one comment line: `// swarm: <how the work is split>` or `// swarm: no, <reason>`.
+// A script states it in one comment line: `// swarm: <how the pieces are split>` or `// swarm: no, <number> pieces, <reason>`.
+// A "no" gives the number, because without it sessions counted their own groups: 45 faults became "ten groups, so no swarm".
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'swarm', 'swarm-build.js').replace(/\\/g, '/')
 const MARK = /\/\/\s*swarm:\s*(\S[^\r\n]*)/
+const COUNT = /\b(\d+)\s+(?:single\s+)?pieces?\b/i
+const FROM = 15 // pieces; from here on "no" has to name what makes more agents useless
+const WHY_NOT = /\b(?:one|single|same)\s+(?:\w+\s+)?(?:server|machine|browser|connection|account|file|change)\b|\beach waits\b|\bone after\b|\bfixed order\b|\bminutes?\b|\busage\b|\bthe user\b/i
 
 const RULE = `Swarm is your decision for each task. Before you write a workflow, decide it yourself, without asking. \
-Use a swarm when the work falls into about 15 or more parts that do not wait for each other: reading, checking or research by \
-area, a large batch of separate faults, or a plan step across many files. Do not use it for a handful of fixes, one change that \
-runs through many files, work in a fixed order, or agents that all call one server or machine. When you use it, load the \
-swarm:swarm skill first (builds and fixes run on ${SCRIPT}), and run at most two large swarms at a time on one computer. If the \
+First count the single pieces, before you group them: each fault, each file to write, each page or question, and for reading each \
+file or small area. 40 faults in eight groups of files are 40 pieces, not eight. From about 15 pieces on, use a swarm: an agent for \
+each piece, or for two or three that share a file. With fewer, still cut a part again when it would keep one agent at work while \
+the others wait. Do not use a swarm, whatever the count, when all pieces go through one server, machine, browser or connection, when \
+they have to follow each other, when they are one change that runs through many files, or when one agent does all of them in a few \
+minutes. When you use it, load the swarm:swarm skill first (builds and fixes run on ${SCRIPT}), and run at most two large swarms at a time on one computer. If the \
 user asks for a swarm, or for none, that settles it. Tell the user in one line what you chose and why. This is not a reason to \
-start a workflow: the usual rules on when to use one still hold.`
+start a workflow: the usual rules on when to use one still hold. The script says the decision in one line: \
+\`// swarm: <how the pieces are split, and what the widest step waits for>\` or \
+\`// swarm: no, <number of single pieces> pieces, <why it does not help here>\`.`
+
+const refuse = why => ({ permissionDecision: 'deny', permissionDecisionReason: `${RULE} ${why} Correct the line and start the workflow again.` })
 
 function check() {
   let script
@@ -28,16 +38,17 @@ function check() {
   }
   if (!script) return // A saved workflow, started by its name.
   const mark = MARK.exec(script)
-  if (!mark) {
-    return {
-      permissionDecision: 'deny',
-      permissionDecisionReason: `${RULE} This script does not say what you decided. Add one line and run it again: \
-\`// swarm: <how the work is split, and what the widest step waits for>\` or \`// swarm: no, <why it does not help here>\`.`,
-    }
-  }
+  if (!mark) return refuse('This script does not say what you decided.')
   const said = mark[1].trim()
-  const no = /^no\s*(?:[,.:;-]\s*|$)/i.exec(said)
-  const line = no ? `Workflow without a swarm: ${said.slice(no[0].length) || 'no reason given'}` : `Workflow with a swarm: ${said}`
+  const no = /^no(?:\s*[,.:;-]\s*|\s+(?=because|since|swarm)|\s*$)/i.exec(said)
+  const count = COUNT.exec(said)
+  if (no && !count) return refuse(`The line of this script says no and does not give the number of single pieces: "${said.slice(0, 200)}".`)
+  if (no && Number(count[1]) >= FROM && !WHY_NOT.test(said)) {
+    return refuse(`This script says no to ${count[1]} pieces. If more agents would really not help, name the reason in these words: \
+one server (machine, browser, connection, account, file), each waits for the one before, one change, a few minutes, low usage, or the \
+user asked for none. Otherwise split it as a swarm.`)
+  }
+  const line = no ? `Workflow without a swarm: ${said.slice(no[0].length)}` : `Workflow with a swarm: ${said}`
   return {
     line,
     additionalContext: `The user wants to be told this in the chat. In your next message, say in one plain sentence what this \

@@ -10,20 +10,22 @@ user-invocable: false
 
 Decide before you write the script. Do not ask the user; tell them in one line what you chose and why. If the user asks for a swarm in a task, or asks for none, that settles it for that task. This is not a reason to start a workflow: the usual rules on when to use one still hold.
 
-Look first at how many parts could start in the first minute. That number decides it, not the size of the task.
+Count the single pieces first, before you group them. A piece is one fault, one file to write, one page or one question, and for reading one file or small area. 40 faults in eight groups of files are 40 pieces, not eight. That number decides, and not the number of agents that you had in mind.
 
-Use a swarm when about 15 or more parts do not wait for each other:
-- reading, checking, auditing or research that splits by area;
-- a large batch of separate faults (about 25 or more);
+From about 15 pieces on, use a swarm, with an agent for each piece or for two or three that share a file:
+- reading, checking, auditing or research that splits by file or area;
+- a batch of separate faults;
 - a plan step across many files.
 
-Do not use it for:
-- a handful of fixes;
-- one change that runs through many files, which stays one long chain;
-- work in a fixed order (a merge, a deploy, a rollout);
-- agents that all send requests to one server or run jobs on one machine.
+With fewer pieces, still cut a part again when it would keep one agent at work while the others wait: the longest reading, or the checks of one reader's findings.
 
-A task can be mixed: swarm the reading, and fix the few results the usual way. The script says the choice in one comment line, `// swarm: <how it is split, and what the widest step waits for>` or `// swarm: no, <why it does not help here>`. A hook refuses a script with neither.
+Do not use a swarm, whatever the count, when:
+- all pieces go through one server, machine, browser or connection;
+- each has to wait for the one before (a merge, a deploy, a rollout);
+- they are one change that runs through many files, which stays one long chain;
+- one agent does all of them in a few minutes.
+
+A task can be mixed: swarm the reading, and fix the few results the usual way. The script says the choice in one comment line, `// swarm: <how the pieces are split, and what the widest step waits for>` or `// swarm: no, <number of single pieces> pieces, <why it does not help here>`. A hook refuses a script with neither, a "no" without the number, and a "no" to 15 pieces or more that names none of the reasons above, low usage or the user's own word.
 
 Run at most two large swarms at a time on one computer, all sessions counted.
 

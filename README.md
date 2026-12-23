@@ -39,10 +39,11 @@ There is no command and no switch. The plugin adds four things:
 - **A rule at the start of each session.** Before Claude writes a workflow, it decides
   whether a swarm helps.
 - **A check on each workflow.** A script starts only when it states the decision, in one
-  line: `// swarm: <how the work is split>` or `// swarm: no, <reason>`. That line is
-  shown to you, and Claude is told to say it in the chat. The check makes sure that a
-  choice was made, not that it was a good one. A saved workflow that is started by its
-  name is not checked.
+  line: `// swarm: <how the pieces are split>` or `// swarm: no, <number> pieces, <reason>`.
+  That line is shown to you, and Claude is told to say it in the chat. A "no" to 15 pieces
+  or more starts only when it names a reason that makes more agents useless, such as one
+  server. The check reads the line and does not count the pieces itself. A saved workflow
+  that is started by its name is not checked.
 - **A build script,** `swarm-build.js`, that Claude uses for builds and for batches of
   fixes.
 - **Two small agent types** for that script. They start with about 7,000 tokens. A usual
@@ -55,8 +56,9 @@ plugin does not make Claude start workflows more often.
 
 ## When a swarm helps
 
-It helps when about 15 or more parts do not wait for each other. Extra agents in other
-work only wait.
+It helps when there are about 15 or more pieces that do not wait for each other. A piece is
+one fault, one file, one page or one question, counted before anybody groups them: 40 faults
+in eight groups of files are 40 pieces. Extra agents in other work only wait.
 
 | Work | Swarm? |
 | --- | --- |
