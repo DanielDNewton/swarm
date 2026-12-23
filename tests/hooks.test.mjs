@@ -1,7 +1,7 @@
 // The hook and the width tool, run as Claude Code runs them: node --test tests/hooks.test.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -41,6 +41,14 @@ test('a split that starts with the word "no" is not read as a refusal', () => {
 
 test('the build script passes its own check', () => {
   assert.match(check({ scriptPath: join(ROOT, 'skills/swarm/swarm-build.js') }).systemMessage, /^Workflow with a swarm: /)
+})
+
+test('the build script names two agent types that exist, small and with file and shell tools only', () => {
+  const [, reader, writer] = /const TYPES = \{ reader: 'swarm:(\w+)', writer: 'swarm:(\w+)' \}/.exec(readFileSync(join(ROOT, 'skills/swarm/swarm-build.js'), 'utf8'))
+  for (const [name, tools] of [[reader, 'Read, Grep, Glob, Bash'], [writer, 'Read, Edit, Write, Grep, Glob, Bash']]) {
+    const lines = readFileSync(join(ROOT, 'agents', `${name}.md`), 'utf8').split(/\r?\n/)
+    for (const line of [`name: ${name}`, `tools: ${tools}`, 'omitClaudeMd: true']) assert(lines.includes(line), `${name}: ${line}`)
+  }
 })
 
 test('a saved workflow, a missing file and an unreadable input are left alone', () => {

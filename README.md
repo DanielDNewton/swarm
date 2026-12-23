@@ -18,23 +18,37 @@ Or from a shell:
 claude plugin install swarm --marketplace DanielDNewton/swarm
 ```
 
-Sessions that were already open load it after `/reload-plugins`. It requires Node.js
-on the path, and a Claude Code version that has the Workflow tool. It was built and
-used on Claude Code 2.1.354, in VS Code on Windows. Other versions and systems are not
-tested. It sends nothing over the network.
+Sessions that were already open load it after `/reload-plugins`.
+
+To get a newer version later, run both of these. The first one fetches the list, and
+without it the second one finds nothing new:
+
+```
+claude plugin marketplace update swarm
+claude plugin update swarm@swarm
+```
+
+The plugin requires Node.js on the path, and a Claude Code version that has the Workflow
+tool. It was built and used on Claude Code 2.1.354, in VS Code on Windows. Other versions
+and systems are not tested. It sends nothing over the network.
 
 ## What it does
 
-There is no command and no switch. The plugin adds three things:
+There is no command and no switch. The plugin adds four things:
 
 - **A rule at the start of each session.** Before Claude writes a workflow, it decides
   whether a swarm helps.
 - **A check on each workflow.** A script starts only when it states the decision, in one
   line: `// swarm: <how the work is split>` or `// swarm: no, <reason>`. That line is
   shown to you, and Claude is told to say it in the chat. The check makes sure that a
-  choice was made, not that it was a good one.
+  choice was made, not that it was a good one. A saved workflow that is started by its
+  name is not checked.
 - **A build script,** `swarm-build.js`, that Claude uses for builds and for batches of
   fixes.
+- **Two small agent types** for that script. They start with about 7,000 tokens. A usual
+  agent starts with the full text of your rules files, memory and tool lists, which was
+  about 55,000 tokens in our project. The small ones do not load your CLAUDE.md, so the
+  script uses them only when it is told which files hold the project's rules.
 
 To overrule Claude, say so in the task: "use a swarm for this", or "no swarm". The
 plugin does not make Claude start workflows more often.
@@ -48,7 +62,7 @@ work only wait.
 | --- | --- |
 | Reading, checking or research that splits by area | Yes |
 | A large batch of separate faults | Yes |
-| A plan step across many files | Yes, but not measured yet |
+| A plan step across many files | Yes |
 | A handful of fixes | No |
 | One change that runs through many files | No |
 | Work in a fixed order, such as a merge or a deploy | No |
@@ -67,6 +81,11 @@ speed-up. The fixing swarms made about 2.7 fixes a minute, against 1.2 before, f
 the same tokens per fix. That count includes follow-up fixes that exist only because the
 work was split up, so the real gain is smaller. The smallest batch gained almost nothing.
 
+The first full build, with version 0.1, wrote 126 changed lines a minute. Seventeen
+builds before the plugin wrote 47 at the median, for about the same tokens per line. One
+agent still worked alone for half of that build. Version 0.2 takes out what we found to
+be the causes. It has run on a small practice project, and not yet on a large build.
+
 **It uses your allowance faster,** because more agents run at once. Two large swarms at
 a time are the most that the rule allows on one computer: 32 agents that started
 together put ours at 96% processor load.
@@ -77,28 +96,48 @@ together put ours at 96% processor load.
    real stubs. Builders write against it, so they do not wait for each other.
 2. Every file has one builder. All builders work in one folder, and none of them touches
    git, so there is nothing to merge.
-3. Each piece is reviewed and fixed as soon as it is built.
-4. The joins between the pieces are reviewed from several sides at once, and the fixes
-   run at once, one fixer for each group of files.
-5. One agent commits. If you gave a check command, one agent runs it on that commit, its
-   failures are fixed, and it runs again, three times at most.
+3. Each piece is reviewed as soon as it is built, and corrected once.
+4. The joins between the pieces are reviewed from several sides at once. Beside that, your
+   check command runs on the pieces in a work tree of its own, when it says where the
+   folder goes (`{folder}`). Without that it runs only at the end.
+5. From eight findings on, one agent puts together those that are the same fault. Then
+   every fault goes to the owners of its files, and all owners work at once. A fault with
+   several owners is reviewed as a whole.
+6. One agent commits, the check runs on that commit, and its failures are corrected the
+   same way.
+
+What a reviewer finds about money, data safety and formats is judged by three checkers
+first. For the rest, the agent that corrects a finding tests it first, and a second one
+reads the result.
 
 The script also takes a list of faults in place of a plan, and then skips the build. It
-says a run is clean only when nothing is missing: everything was built, reviewed and
-committed, and the check passed if there was one.
+takes them as confirmed, so check them before you give them.
+
+The script says a run is clean only when nothing is missing: everything was built,
+reviewed and committed, and the check passed if there was one. At a usage limit it stops,
+and the same session can go on from there later. A run leaves the folders
+`<folder>-check` and `<folder>-claims` beside your work tree. Remove them when its branch
+is merged.
 
 Claude gives the script its arguments. They are listed at the top of
 [swarm-build.js](skills/swarm/swarm-build.js), and [SKILL.md](skills/swarm/SKILL.md)
 says how to choose them.
 
+Claude Code runs at most 16 agents of a workflow at once, and fewer on a computer with
+fewer than 18 processors (their number less two). The environment variable
+`CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS` changes that. On our computer an agent did not
+get slower with more of them at work, but its commands did above about 47 agents over all
+sessions.
+
 ## How wide a run was
 
-```
-node skills/swarm/width.mjs ~/.claude/projects/<project>/<session id>/workflows/wf_<id>.json
-```
+Claude looks at this after each swarm and tells you: how many agents worked at once, and
+for how much of the time one worked alone. You can ask for it for any run. By hand, in a
+clone of this repository:
 
-This prints how many agents worked at once, and for how much of the time one worked
-alone.
+```
+node skills/swarm/width.mjs "<full path of .claude/projects/<project>/<session>/workflows/wf_<id>.json>"
+```
 
 ## The code
 
@@ -108,7 +147,8 @@ alone.
 | `skills/swarm/SKILL.md` | What Claude reads before it uses a swarm. |
 | `skills/swarm/swarm-build.js` | The workflow that builds and fixes. |
 | `skills/swarm/width.mjs` | The width of a finished run. |
-| `tests/` | Tests of all of these. The build script runs with stand-in agents, so they cost no tokens. |
+| `agents/` | The two small agent types of the build script. |
+| `tests/` | Tests of the hook, the build script, the width and the agent files. The build script runs with stand-in agents, so they cost no tokens. |
 
 To change it, clone the repository and start Claude Code with
 `claude --plugin-dir <folder>`. After an edit, run:

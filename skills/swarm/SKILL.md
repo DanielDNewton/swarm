@@ -29,17 +29,20 @@ Run at most two large swarms at a time on one computer, all sessions counted.
 
 ## What makes a build slow
 
-More agents alone change nothing. In the usual build, one agent works alone for much of the time, although 16 can run at once, because a builder waits for the tasks it uses, separate branches have to be merged, and one agent reviews the whole step. So the cut has to change.
+More agents alone change nothing. In the usual build, one agent works alone for much of the time, because a builder waits for the tasks it uses, separate branches have to be merged, and one agent reviews or corrects the whole step. So the cut has to change.
 
-## How a build is cut
+## What the build script does
 
 `${CLAUDE_PLUGIN_ROOT}/skills/swarm/swarm-build.js` does all of it:
 
-1. **The contract comes first.** One agent writes every name, type, signature and stated behaviour that the parts share, as real stubs, makes the small edits to shared files itself, and commits. Builders then write against the contract, so they do not wait for each other.
-2. **Every file has one builder.** The step is cut by file, not by plan task, and the tests are pieces of their own, written at the same time as the code. All builders work in one folder and none of them touches git, so there is no merge. If the cut gives a file to two pieces, the script makes them one.
-3. **Each piece goes on alone.** It is reviewed, checked and fixed the moment it is built, whatever the others are doing.
-4. **The joins are reviewed from several sides at once,** and the fixes run at once, one fixer per group of files.
-5. **The check comes last.** One agent runs the check command on the committed work, its failures are fixed in all files at once, and it runs again, three times at most.
+1. **The contract comes first.** One agent writes every name, type, signature and stated behaviour that the parts share, as real stubs, makes the small edits to shared files itself, cuts the step into pieces and commits. Builders then write against the contract, so they do not wait for each other.
+2. **Every file has one builder.** The step is cut by file, not by plan task, and tests are pieces of their own. All builders work in one folder and none of them touches git, so there is no merge.
+3. **Each piece is reviewed the moment it is built, corrected once, and that is reviewed once.** What is left goes to the joined rounds, so no piece holds up the others.
+4. **The joins are reviewed from several sides at once.** Beside that, the check runs on the committed pieces in a work tree of its own, and the record files are written.
+5. **Every fault goes to the owners of its files, all at once.** From eight findings on, one agent first puts together what is the same fault. Then the script gives every file exactly one owner and cuts faults that overlap in a chain into short lists. A fault with files in several hands is reviewed as a whole when its last owner is done. If nobody corrected it, it goes back whole to one owner. There are three such rounds.
+6. **The check runs again on the finished work,** and its causes go the same way.
+
+An ordinary finding has no separate checkers: its fixer tests it before changing anything, and a reviewer reads the result. What a reviewer finds on a critical path (money, data safety, formats) has three. Findings that you give, failures of the check and changes that another agent requires count as confirmed and have none, so check critical ones before you give them.
 
 ## Running it
 
@@ -50,25 +53,39 @@ More agents alone change nothing. In the usual build, one agent works alone for 
      id: "05", plan: "<path>", folder: "<work tree>", branch: "<branch>", base: "<commit the folder stands at>",
      model: "opus", light_model: "sonnet",
      records: ["docs/", "<registers, counts, change logs>"], tests: ["test/"],
-     check: "<the command for type check, lint and named test files, and how to choose those files>",
+     generated: ["<files that a command writes>"], generate: "<that command>",
+     check: "<the command, with {folder} where it takes the folder, and how to choose the test files>",
+     rule_files: ["<the project's CLAUDE.md or other rules, full paths>"],
+     decisions: "<a file for decisions that come during the run>",
      repo: "<one line>", rules: "<project rules that bear on the step>", notes: "<decisions newer than the plan>" } })
    ```
    - `records`: always give it. These are the files that nearly every change asks a line of. One writer at a time puts the requests in, beside the work on the code.
-   - `tests`: always give it. An older test that a change makes wrong is then corrected once, when the code is final, several files to one fixer.
-   - `check`: always give it for code. Builders and fixers run nothing, so without it a run can end with code that does not build. Give the type check, the lint and the tests that cover the change, not the whole suite. Tests of time or load are left to the whole suite, and `left_out` names them.
-   - `critical: true`: only when every file of the step is money, data safety or a format, because it puts three checkers on every low finding. Otherwise the contract marks the single pieces, and a single entry of `findings` can carry `critical: true`.
-3. Run independent plan steps at the same time, each as its own workflow with its own folder and branch. The limit of 16 agents is per workflow. Steps that change the same files are one step: put them in one run, where the contract settles the shared files. Merge the branches of separate runs one after another.
-4. Run the project's whole test suite once, after the run. Give the failures back to the script as `findings`, with `base` at the current commit: it skips the build and fixes all groups of files at once. Each finding is `{ severity, file, also_files, problem, evidence, fix, critical }`.
-   A single fault that changes more than about eight files is one long chain of fixer and reviewer, and the rest of the run waits for it before the check. Give it a run, folder and branch of its own when its files are not the others'.
-5. If a run stops, start it again with `resumeFromRunId`. The folder holds the work of every piece, and a new builder goes on from what is in its files.
+   - `tests`: always give it, so that the review of the tests is split and a test is corrected when its code stands.
+   - `check`: always give it for code. Builders and fixers run nothing, so without it a run can end with code that does not build. Give the type check, the lint and the tests that cover the change, not the whole suite. Write `{folder}` in place of the work tree's path: only then does it run early, beside the others, in a new work tree at `<folder>-check`. That tree has no installed packages, so say how the check gets them.
+   - `rule_files`: always give it. The agents then start with about 7,000 tokens in place of the full text of every rules file, memory and tool list, and those that write or judge code read these files first. The agents that commit, run the check and join findings do not read them: put what the check has to respect into `check`. Without it they start the usual way.
+   - `generated` and `generate`: files that a command writes, and the command.
+   - `decisions`: write a decision that comes during the run into this file, not into the plan. The owners of the files carry it out in the next round. One that comes after the last round stands in `still_open`: give it back as `findings`.
+   - `piece_check`: a command with which one builder checks its own files alone, and how many may run at once. Give it when it takes seconds.
+   - `critical: true`: only when every file of the step is money, data safety or a format. Otherwise the contract marks the single pieces, and a single entry of `findings` can carry `critical: true`, which warns its fixer.
+3. Run independent plan steps at the same time, each as its own workflow with its own folder and branch. Steps that change the same files are one step: put them in one run, where the contract settles the shared files. Merge the branches of separate runs one after another.
+4. Run the project's whole test suite once, after the run. Give the failures back to the script as `findings`, with `base` at the current commit: it skips the build, and all owners correct them at once. A batch of faults that comes from elsewhere goes the same way, and needs no `plan`. Each finding is `{ severity, file, also_files, problem, evidence, fix, critical }`.
+5. When the branch is merged, remove `<folder>-check` with `git worktree remove`, and delete `<folder>-claims`.
 
-`clean: true` means built, reviewed and committed, and with `check` also that the check passed on the commit in `head`. `checked` says `passed`, `failed`, `not run` or `not asked for`, and `checks` holds the printed end of each run. When `clean` is false, `not_built`, `still_open`, `not_reviewed`, `files_changed_without_owner` and `files_not_committed` say why.
+`clean: true` means built, reviewed and committed, and with `check` also that the check passed on the commit in `head`. When it is false, `not_built`, `still_open`, `not_reviewed`, `checked`, `files_changed_without_owner` and `files_not_committed` say why. `to_decide` holds questions for a person: two findings asked for opposite things and the plan did not decide.
+
+If a run stops, at a usage limit too, `stopped_on` says so. After the reset, in the same session, make the same call with `resumeFromRunId` and the script path that the first start returned: finished agents answer from the record, and the folder keeps every file. When only the last commit failed, `go_on` says to commit by hand, because a resumed run would repeat the recorded answer.
 
 ## Other workflows cut as a swarm
 
 Split an audit, research or a review as finely as its work allows.
 
 Look first for what the agents share. When they all send requests to one server or run jobs on one machine, more of them make it slower and give false faults. Then one agent for each server sends the requests in turn and saves the answers. The width goes to the readers of those answers, one for each small area, and to the fixes, which start as soon as a fault is confirmed.
+
+Four things that every such script does:
+- It puts the same finding together before anybody works on it. In one build, 122 findings of the joined review were about 50 faults.
+- It asks each reviewer for the number of findings beside the list, and asks again when the list is shorter. A reader with ten findings once handed in an empty list.
+- It stops when agents fail in a row. At a usage limit, more agents only fail too.
+- It tells each agent to stop only what it started, by process number, and never processes by name. An agent once ended every Node program on the computer to stop a script of its own.
 
 When the user wants a running workflow moved to a swarm, keep its finished answers and what its agents have found so far, stop it, and start the finer run from that. Do not wait for it to end.
 
