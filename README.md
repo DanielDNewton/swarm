@@ -50,7 +50,8 @@ There is no command and no switch. The plugin adds five things:
   fresh agents test each finding. In its first use 40 agents read the critical programs of
   a build that had been stopped and whose tests nearly all passed. In 9 minutes they
   confirmed 40 faults, four of them serious. 39 were then corrected, and one turned out
-  to be no fault.
+  to be no fault. In its second use the build had ended well and every test passed, and
+  they still found 24.
 - **Two small agent types** for these scripts. They start with about 7,000 tokens. A usual
   agent starts with the full text of your rules files, memory and tool lists, which was
   about 55,000 tokens in our project. The small ones do not load your CLAUDE.md, so the
@@ -98,7 +99,8 @@ changes both. In a replay with the recorded answers and times, the change to the
 alone brings that build from 92 to 80 minutes.
 
 The first real run with version 0.3 corrected 58 faults with 66 agents in 45 minutes, and
-every test passed at its end.
+every test passed at its end. The first full build with it had 39 pieces and 278 agents. It
+wrote 34,000 lines in 117 minutes, 293 a minute, and every test passed.
 
 One agent runs your check command. You can also let each builder check its own files
 (`piece_check`). Keep that one light: in one of our builds up to 21 of them tested at
@@ -108,30 +110,51 @@ once, and the desktop froze.
 a time are the most that the rule allows on one computer: 32 agents that started
 together put ours at 96% processor load.
 
+## What must never go wrong
+
+That build of 39 pieces had a review of every piece, five rounds of corrections and tests
+that all passed. Then fresh readers went through its critical parts, each with one question
+in mind, such as "can both sides be open for writing?". They found 39 more faults, all the
+serious ones among them. No single file held the answer, so no review of a file had asked.
+
+An agent that got only the plan of that build wrote such questions in 74 seconds, and
+readers who used them found every serious fault. So since version 0.4 a build begins with
+them. Everybody who designs, builds, tests or reviews gets the questions, and one reviewer
+follows each of them through all files.
+
+On a small job it made no difference. The scripts of 0.3 and 0.4 built the same small
+program from the same one-page plan, and both programs passed a hidden test with 14 cases
+and 1,500 random runs. The questions made that build a sixth longer.
+
 ## How a build is cut
 
-1. One agent writes the contract: every name, type and signature that the parts share, as
-   real stubs. Builders write against it, so they do not wait for each other.
-2. Every file has one builder. All builders work in one folder, and none of them touches
+1. One agent reads the plan and writes down what must never go wrong, in two to six
+   questions. A step in which nothing can do harm has none.
+2. One agent writes the contract: every name, type and signature that the parts share, as
+   real stubs. Builders write against it, so they do not wait for each other. It also says
+   which files keep each of the questions true, and how.
+3. Every file has one builder. All builders work in one folder, and none of them touches
    git, so there is nothing to merge.
-3. Each piece is reviewed as soon as it is built, and corrected once.
-4. The joins between the pieces are reviewed from several sides at once. Beside that, your
-   check command runs on the pieces in a work tree of its own, when it says where the
-   folder goes (`{folder}`). Without that it runs only at the end.
-5. From eight findings on, one agent puts together those that are the same fault. Then
+4. Each piece is reviewed as soon as it is built, and corrected once.
+5. The joins between the pieces are reviewed from several sides at once, one of them for
+   each question. Beside that, your check command runs on the pieces in a work tree of
+   its own, when it says where the folder goes (`{folder}`). Without that it runs only at
+   the end.
+6. From eight findings on, one agent puts together those that are the same fault. Then
    every fault goes to the owners of its files, and all owners work at once. A fault with
    several owners is reviewed as a whole.
-6. After a check that failed, its causes are corrected first. Then the check runs again
+7. After a check that failed, its causes are corrected first. Then the check runs again
    beside the next round of corrections.
-7. At the end one agent commits, the check runs on that commit, and its failures are
+8. At the end one agent commits, the check runs on that commit, and its failures are
    corrected the same way. A check that is cut off keeps what it found.
 
-What a reviewer finds about money, data safety and formats is judged by three checkers
-first. For the rest, the agent that corrects a finding tests it first, and a second one
-reads the result.
+The agent that corrects a finding tests it first and may reject it, and a second one reads
+the result. Until version 0.3 three checkers judged findings about money, data safety and
+formats before that. They judged 368 and refused 41, nearly all because the point had been
+settled by then, and corrections turned out no better for it.
 
-The script also takes a list of faults in place of a plan, and then skips the build. It
-takes them as confirmed, so check them before you give them.
+The script also takes a list of faults in place of a plan, and then skips the build and the
+questions.
 
 The script says a run is clean only when nothing is missing: everything was built,
 reviewed and committed, and the check passed if there was one. At a usage limit it stops,

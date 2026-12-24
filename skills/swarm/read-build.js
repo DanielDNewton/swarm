@@ -4,15 +4,16 @@ export const meta = {
   phases: [
     { title: 'Read', detail: 'one reader for each piece, none knows how the piece was checked during the build' },
     { title: 'Test', detail: 'a fresh agent tries to refute the findings of one reader, as soon as they are there' },
-    { title: 'Confirm', detail: 'two more look at what is confirmed on money, data safety or formats' },
   ],
 }
 // swarm: one reader for each piece of the build, and the agent that tests its findings starts when that reader is done; nothing waits for all
 
 // args: { folder, head, base, repo, plan: [paths], rules, rule_files, model, known: [text], pieces: [{ id, title, files, critical, look, earlier }] }
+// In place of pieces, or beside them: questions, as a run of swarm-build.js returns them, and files, the critical ones. Each question is a view.
 // look: what a view across several parts looks for, in place of the usual list. earlier: findings of a reviewer whose correction was cut off.
 const A = typeof args === 'string' ? JSON.parse(args) : args
-for (const k of ['folder', 'head', 'base', 'repo', 'plan', 'pieces']) if (!A || !A[k]) throw new Error(`read-build: the argument "${k}" is missing`)
+for (const k of ['folder', 'head', 'base', 'repo', 'plan', ...(A && A.questions ? ['files'] : ['pieces'])]) if (!A || !A[k]) throw new Error(`read-build: the argument "${k}" is missing`)
+A.pieces = [...(A.pieces || []), ...(A.questions || []).map(q => ({ id: q.id, title: q.question, look: q.follow, files: A.files, critical: true }))]
 const S = { type: 'string' }
 const obj = (properties, optional = []) => ({ type: 'object', properties, required: Object.keys(properties).filter(k => !optional.includes(k)) })
 const FOUND = obj({
@@ -61,24 +62,13 @@ Report only what you can show in the code: the line, the words, and in "shows" t
 ${(A.known || []).length ? `Known already, so do not report it again:${A.known.map(k => `\n- ${k}`).join('')}\n` : ''}severity: high when it loses or doubles something, stops the work or lets something dangerous through; medium when a case that will happen gives a wrong result; low for the rest.
 Return findings, count (how many findings the list holds) and covered (what you read, in one or two sentences).`
 
-const testPrompt = (p, items, lens) => `You test findings that somebody else reported on one part of a finished program. Try to refute each one.
+const testPrompt = (p, items) => `You test findings that somebody else reported on one part of a finished program. Try to refute each one.
 ${COMMON}
 The part: ${p.id}, "${p.title}" (${p.files.join(', ')}). Reading is all you do: run nothing of it.
-${lens}
+Begin with the strongest reason why a finding could be wrong: a check elsewhere, a caller that never does this, a decision in the plan. Then take the state that it names and follow it through the program until its effect.
 Open the code for every finding. real is true only when the code or the plan shows it and the state it names can happen. When you are not sure after looking, answer real false and say what is missing. Give the severity as you see it: high when it loses or doubles something, stops the work or lets something dangerous through; medium when a case that will happen gives a wrong result; low for the rest.
 ${items.map(f => `- id ${f.id} [${f.severity}] ${f.file} line ${f.line}\n  problem: ${f.problem}\n  evidence: ${f.evidence}\n  how it shows: ${f.shows}\n  proposed fix: ${f.fix}`).join('\n')}
 Return one verdict for every id: real, severity, reason (at most 60 words, with what you read), fix_breaks when the proposed fix would break a caller, a test or a rule, and better_fix only when the proposed one is wrong.`
-const LENS = {
-  test: 'Begin with the strongest reason why the finding could be wrong: a check elsewhere, a caller that never does this, a decision in the plan.',
-  code: 'Read the cited lines, their callers and the tests. Is the problem there exactly as the finding says?',
-  effects: 'Take the state that the finding names and follow it through the program step by step until its effect. Does the effect really come?',
-}
-
-const verdicts = async (p, items, lens, label, phase) => {
-  const a = await ask(testPrompt(p, items, LENS[lens]), { label, phase, schema: JUDGED })
-  // A plain object: parallel() hands back a copy, and a Map does not come through it.
-  return Object.fromEntries((a ? a.verdicts : []).map(v => [v.id, v]))
-}
 
 const results = await pipeline(A.pieces,
   async p => {
@@ -91,19 +81,11 @@ const results = await pipeline(A.pieces,
   },
   async (r, p) => {
     if (!r.findings.length) return r
-    const v = await verdicts(p, r.findings, 'test', `test ${p.id}`, 'Test')
-    for (const f of r.findings) f.votes = v[f.id] ? [v[f.id]] : []
-    // What somebody will act on where money, data or formats are at stake gets two more readers, and the majority decides.
-    const heavy = p.critical ? r.findings.filter(f => f.votes[0] && f.votes[0].real) : []
-    if (heavy.length) {
-      const more = await parallel(['code', 'effects'].map(l => () => verdicts(p, heavy, l, `confirm ${p.id} ${l}`, 'Confirm')))
-      for (const f of heavy) for (const m of more) if (m && m[f.id]) f.votes.push(m[f.id])
-    }
-    for (const f of r.findings) {
-      const yes = f.votes.filter(v => v.real).length
-      f.confirmed = f.votes.length > 0 && yes * 2 > f.votes.length
-      f.judged = f.votes.length > 0
-    }
+    // One fresh agent, on critical parts too. Two more looked at those in the first readings, and in 64 of 64 cases they agreed with the first.
+    const a = await ask(testPrompt(p, r.findings), { label: `test ${p.id}`, phase: 'Test', schema: JUDGED })
+    // A plain object: parallel() hands back a copy, and a Map does not come through it.
+    const by = Object.fromEntries((a ? a.verdicts : []).map(v => [v.id, v]))
+    for (const f of r.findings) { f.verdict = by[f.id] || null; f.confirmed = Boolean(f.verdict && f.verdict.real) }
     return r
   })
 
@@ -115,12 +97,11 @@ const plain = f => String(f).replace(/\\/g, '/').replace(/^\/([a-z])\//i, '$1:/'
 const rel = f => { const p = plain(f); return p.toLowerCase().startsWith(ROOT.toLowerCase() + '/') ? p.slice(ROOT.length + 1) : p }
 const RANK = ['high', 'medium', 'low'], distinct = list => [...new Set(list.filter(Boolean))]
 const findings = out.flatMap((r, i) => r.findings.filter(f => f.confirmed).map(f => {
-  // The severity that at least half of those who confirmed it gave it, or a higher one.
-  const given = f.votes.filter(v => v.real).map(v => RANK.indexOf(v.severity)), better = distinct(f.votes.map(v => v.better_fix)), breaks = distinct(f.votes.map(v => v.fix_breaks))
-  return { severity: RANK.find((_, n) => given.filter(g => g <= n).length * 2 >= given.length), file: rel(f.file), also_files: distinct((f.also_files || []).map(rel)).filter(x => x !== rel(f.file)), line: f.line, ...(A.pieces[i].critical ? { critical: true } : {}),
-    problem: `(${f.id}) ${f.problem}`, evidence: `${f.evidence} How it shows: ${f.shows}`, fix: `${f.fix}${better.length ? ` A checker's better way: ${better.join(' Or: ')}` : ''}${breaks.length ? ` Watch out: ${breaks.join(' ')}` : ''}` }
+  const { severity, better_fix, fix_breaks } = f.verdict
+  return { severity, file: rel(f.file), also_files: distinct((f.also_files || []).map(rel)).filter(x => x !== rel(f.file)), line: f.line, ...(A.pieces[i].critical ? { critical: true } : {}),
+    problem: `(${f.id}) ${f.problem}`, evidence: `${f.evidence} How it shows: ${f.shows}`, fix: `${f.fix}${better_fix ? ` A better way, by the agent that tested it: ${better_fix}` : ''}${fix_breaks ? ` Watch out: ${fix_breaks}` : ''}` }
 })).sort((a, b) => RANK.indexOf(a.severity) - RANK.indexOf(b.severity))
 return {
-  head: A.head, findings, not_read: out.filter(r => !r.read).map(r => r.id), not_judged: out.flatMap(r => r.findings).filter(f => !f.judged).map(f => f.id), stopped,
+  head: A.head, findings, not_read: out.filter(r => !r.read).map(r => r.id), not_judged: out.flatMap(r => r.findings).filter(f => !f.verdict).map(f => f.id), stopped,
   pieces: out.map((r, i) => ({ id: r.id, critical: Boolean(A.pieces[i].critical), files: A.pieces[i].files, covered: r.covered, findings: r.findings })),
 }

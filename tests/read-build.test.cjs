@@ -24,11 +24,16 @@ const f = (file, n = 1) => Array.from({ length: n }, (_, i) => ({ severity: 'med
 const ids = c => [...c.prompt.matchAll(/^- id (\S+) \[/gm)].map(m => m[1])
 ;(async () => {
   let x = await run(A, c => c.label.startsWith('read a') ? { findings: f('a.py', 3), count: 3, covered: 'all' } : c.label.startsWith('read b') ? { findings: f('b.py', 2), count: 2, covered: 'all' } : c.label.startsWith('read') ? { findings: [], count: 0, covered: 'c' }
-    : { verdicts: ids(c).map(id => ({ id, real: !id.endsWith('.2') && !(c.label.startsWith('confirm') && id.endsWith('.3')), severity: 'low', reason: 'r' })) })
-  assert.deepEqual(x.calls.map(c => c.label).sort(), ['confirm a code', 'confirm a effects', 'read a', 'read b', 'read c', 'test a', 'test b'])
+    : { verdicts: ids(c).map(id => ({ id, real: !/\.[23]$/.test(id), severity: 'low', reason: 'r', ...(id === 'a.1' ? { better_fix: 'BETTER', fix_breaks: 'BREAKS' } : {}) })) })
+  assert.deepEqual(x.calls.map(c => c.label).sort(), ['read a', 'read b', 'read c', 'test a', 'test b'])
   { const p = l => x.calls.find(c => c.label === l).prompt; assert(p('read b').includes('Your view, across several parts: B. the joins') && p('read b').includes('OLD') && p('read b').includes('At most 9')); assert(p('read a').includes('Your part: a') && !p('read a').includes('earlier reviewer') && p('read a').includes('At most 8')) }
   assert.deepEqual(x.r.pieces.map(p => p.findings.map(g => g.confirmed)), [[true, false, false], [true, false], []]); assert.deepEqual([x.r.not_read, x.r.not_judged, x.r.stopped], [[], [], false]); assert(!x.logs.some(l => /threw/.test(l)))
   assert.deepEqual(x.r.findings.map(f => [f.severity, f.file, f.also_files, Boolean(f.critical), f.problem]), [['low', 'a.py', ['host/x.py'], true, '(a.1) P0'], ['low', 'b.py', [], false, '(b.1) P0']])
+  assert(x.r.findings[0].fix === 'x A better way, by the agent that tested it: BETTER Watch out: BREAKS' && x.r.findings[1].fix === 'x')
+  // The questions of a build are views, over the files that are given.
+  { const q = await run({ ...A, pieces: undefined, questions: [{ id: 'one', question: 'ONE SIDE', follow: 'GO THERE' }], files: ['p.sh', 'q.py'] }, c => c.label.startsWith('read') ? { findings: f('p.sh'), count: 1, covered: '' } : { verdicts: ids(c).map(id => ({ id, real: true, severity: 'high', reason: 'r' })) })
+    assert(q.calls[0].prompt.includes('Your view, across several parts: ONE SIDE. GO THERE\nThe files: p.sh, q.py')); assert.deepEqual(q.r.findings.map(g => [g.severity, g.critical, g.problem]), [['high', true, '(one.1) P0']])
+    await assert.rejects(run({ ...A, questions: [], pieces: undefined }, () => null), /"files" is missing/); await assert.rejects(run({ ...A, pieces: undefined }, () => null), /"pieces" is missing/) }
   x = await run(A, c => c.label.startsWith('read a') ? { findings: [], count: 4, covered: '' } : c.label.startsWith('read') ? null : { verdicts: [] }); assert(x.calls.some(c => c.label === 'read a once more')); assert.deepEqual(x.r.not_read, ['b', 'c'])
   x = await run({ ...A, pieces: Array.from({ length: 30 }, (_, i) => ({ id: 'p' + i, title: 't', files: ['f'], critical: false })) }, () => new Error('limit')); assert(x.r.stopped && x.r.not_read.length === 30)
   // Small agents only with the files of the rules, and never in a session that does not know them.

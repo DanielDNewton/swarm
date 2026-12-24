@@ -37,14 +37,15 @@ More agents alone change nothing. In the usual build, one agent works alone for 
 
 `${CLAUDE_PLUGIN_ROOT}/skills/swarm/swarm-build.js` does all of it:
 
-1. **The contract comes first.** One agent writes every name, type, signature and stated behaviour that the parts share, as real stubs, makes the small edits to shared files itself, cuts the step into pieces and commits. Builders then write against the contract, so they do not wait for each other. It also reads how the check will run the tests (machine, user, time limits) and tells the writers of the tests. A file that would get longer than about 700 lines becomes several pieces, because the joins wait for the slowest builder.
-2. **Every file has one builder.** The step is cut by file, not by plan task, and tests are pieces of their own. All builders work in one folder and none of them touches git, so there is no merge.
-3. **Each piece is reviewed the moment it is built, corrected once, and that is reviewed once.** What is left goes to the joined rounds, so no piece holds up the others.
-4. **The joins are reviewed from several sides at once.** Beside that, the check runs on the committed pieces in a work tree of its own, and the record files are written. When the check does not pass, its causes are corrected in the second round. Then the work is committed, and the check runs again beside the round after it. So the last check, the only one for which everybody waits, finds less.
-5. **Every fault goes to the owners of its files, all at once.** From eight findings on, one agent first puts together what is the same fault. Then the script gives every file exactly one owner and cuts faults that overlap in a chain into short lists. A fault with files in several hands is reviewed as a whole when its last owner is done. If nobody corrected it, it goes back whole to one owner. There are three such rounds, and up to two more for what the writer of the records or a check beside the work still asks of the code.
-6. **The check runs again on the finished work,** and its causes go the same way. A check that is cut off keeps what it found, and a test that never ends is a fault like any other.
+1. **What must never go wrong comes first.** One agent reads the plan as the person who has to live with the result, and writes two to six questions: at most one side may write, a change arrives once and in order, a check that reports success has looked, the way back still works. That takes a minute or two. The contract has to answer them, builders and reviewers have them, and in the joined review one reviewer follows each of them through all pieces. A step in which nothing can do harm has none.
+2. **Then the contract.** One agent writes every name, type, signature and stated behaviour that the parts share, as real stubs, makes the small edits to shared files itself, cuts the step into pieces and commits. Builders then write against the contract, so they do not wait for each other. It also reads how the check will run the tests (machine, user, time limits) and tells the writers of the tests. A file that would get longer than about 700 lines becomes several pieces, because the joins wait for the slowest builder.
+3. **Every file has one builder.** The step is cut by file, not by plan task, and tests are pieces of their own. All builders work in one folder and none of them touches git, so there is no merge.
+4. **Each piece is reviewed the moment it is built, corrected once, and that is reviewed once.** What is left goes to the joined rounds, so no piece holds up the others.
+5. **The joins are reviewed from several sides at once,** with one reviewer for each question of point 1. Beside that, the check runs on the committed pieces in a work tree of its own, and the record files are written. When the check does not pass, its causes are corrected in the second round. Then the work is committed, and the check runs again beside the round after it. So the last check, the only one for which everybody waits, finds less.
+6. **Every fault goes to the owners of its files, all at once.** From eight findings on, one agent first puts together what is the same fault. Then the script gives every file exactly one owner and cuts faults that overlap in a chain into short lists. A fault with files in several hands is reviewed as a whole when its last owner is done. If nobody corrected it, it goes back whole to one owner. There are three such rounds, and up to two more for what the writer of the records or a check beside the work still asks of the code.
+7. **The check runs again on the finished work,** and its causes go the same way. A check that is cut off keeps what it found, and a test that never ends is a fault like any other.
 
-An ordinary finding has no separate checkers: its fixer tests it before changing anything, and a reviewer reads the result. What a reviewer finds on a critical path (money, data safety, formats) has three. Findings that you give, failures of the check and changes that another agent requires count as confirmed and have none, so check critical ones before you give them.
+No finding has separate checkers. Its fixer tests it before changing anything and may reject it, and a reviewer reads every correction and every rejection, also for something that was right before. Over eleven runs three checkers had voted on 368 faults and refused 41, nearly all because the point was settled by then, which the fixer sees as well. After corrections with checkers reviewers found 28 new faults in 220, without them 28 in 224.
 
 ## Running it
 
@@ -79,7 +80,9 @@ If a run stops, at a usage limit too, `stopped_on` says so. After the reset, in 
 
 ## Having a build read
 
-`${CLAUDE_PLUGIN_ROOT}/skills/swarm/read-build.js` has a finished or stopped build read by agents that had no part in it: one reader for each part, or for a view across several parts. A fresh agent then tries to refute each finding, and two more look at what is critical. They only read. Use it after a build that was stopped, because its reviews are missing although its tests may pass; before something critical is used for the first time; and to see how good a build was.
+`${CLAUDE_PLUGIN_ROOT}/skills/swarm/read-build.js` has a finished or stopped build read by agents that had no part in it: one reader for each part, or for a view across several parts. A fresh agent then tries to refute each finding. They only read. Use it after a build that was stopped, because its reviews are missing although its tests may pass; before something critical is used for the first time, also when the run ended well and every test passes; and to see how good a build was.
+
+The best views are questions about what must never go wrong. A run of `swarm-build.js` returns its own: give them as `questions`, with the critical files as `files`, in place of `pieces` or beside them. Two parts that separate runs built from one plan need a view of their own: do they understand each other?
 
 ```
 Workflow({ scriptPath: "${CLAUDE_PLUGIN_ROOT}/skills/swarm/read-build.js", args: {
@@ -88,7 +91,7 @@ Workflow({ scriptPath: "${CLAUDE_PLUGIN_ROOT}/skills/swarm/read-build.js", args:
   pieces: [{ id: "restore", title: "<one line>", files: ["bin/restore"], critical: true },
            { id: "copies", title: "<the view>", look: "<what to follow across the files>", files: ["bin/copy", "..."], critical: true }] } })
 ```
-A piece can carry `earlier`: findings of a reviewer whose correction was cut off. The answer holds `findings` in the form that `swarm-build.js` takes. Do not leave out the views across several parts: in the first use they found 28 of 40 confirmed faults.
+A piece can carry `earlier`: findings of a reviewer whose correction was cut off. The answer holds `findings` in the form that `swarm-build.js` takes. Do not leave out the views across several parts: in the first use they found 28 of 40 confirmed faults. Two sets of readers of one build shared only half of what they found, so one reading finds the serious faults and not all of them.
 
 ## Other workflows cut as a swarm
 
@@ -96,7 +99,9 @@ Split an audit, research or a review as finely as its work allows.
 
 Look first for what the agents share. When they all send requests to one server or run jobs on one machine, more of them make it slower and give false faults. Then one agent for each server sends the requests in turn and saves the answers. The width goes to the readers of those answers, one for each small area, and to the fixes, which start as soon as a fault is confirmed.
 
-Four things that every such script does:
+Six things that every such script does:
+- It gives each agent a scratch folder of its own, named after its job. All agents of a session share one scratchpad. In one build twelve agents wrote a helper script with the same name there, and one ran another's edits. `swarm-build.js` names the folder by itself.
+- It lets no agent wait for another one. A builder once looked every ten seconds for ten minutes whether a neighbour's files were there, and everybody else then waited for it. What an agent takes from others stands in the contract or in its task.
 - It puts the same finding together before anybody works on it. In one build, 122 findings of the joined review were about 50 faults.
 - It asks each reviewer for the number of findings beside the list, and asks again when the list is shorter. A reader with ten findings once handed in an empty list.
 - It stops when agents fail in a row. At a usage limit, more agents only fail too.

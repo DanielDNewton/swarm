@@ -15,7 +15,7 @@ const copied = (v, seen = new Map()) => {
   for (const k of Object.keys(v)) if (typeof v[k] !== 'function') out[k] = copied(v[k], seen)
   return out
 }
-const FILES = { contract: 9, build: 7, review: 4, check: 3, fix: 4, commit: 1, join: 2, test: 12 }
+const FILES = { contract: 9, questions: 5, build: 7, review: 4, check: 3, fix: 4, commit: 1, join: 2, test: 12 }
 
 async function run(args, answer, { cap = 16, types = true, pace = (label, usual) => usual } = {}) {
   let now = 0, busy = 0, waiting = [], timers = []
@@ -62,8 +62,8 @@ async function run(args, answer, { cap = 16, types = true, pace = (label, usual)
   const fallback = c => {
     if (c.kind === 'build') return { built: true, summary: 's', plan_differences: [], open_items: [], outside: [] }
     if (c.kind === 'review' || c.label.startsWith('check contract')) return { findings: [], count: 0, covered: 'c' }
+    if (c.kind === 'questions') return { questions: [] }
     if (c.kind === 'join') return { faults: ids(c).map(i => ({ ids: [i], keep: i, shared: '' })) }
-    if (c.kind === 'check') return { verdicts: ids(c).map(id => ({ id, real: true, reason: 'r' })) }
     if (c.kind === 'fix') return FIX(c)
     if (c.kind === 'commit') return COMMIT({ head: `h${++commits + 1}` })
     throw new Error('no answer for ' + c.label)
@@ -79,6 +79,9 @@ async function run(args, answer, { cap = 16, types = true, pace = (label, usual)
     const t = timers.shift(); now = t.at; t.r()
   }
   if (failed) throw failed
+  const own = calls.map(c => (/in your scratchpad directory, with the name (\S+)\. All agents/.exec(c.prompt) || [])[1])
+  calls.forEach((c, i) => must(own[i] === `${args.id}-${c.label.replace(/ /g, '-')}`, `${c.label} has the scratch folder ${own[i]}`))
+  must(new Set(own).size === own.length, 'two agents have one scratch folder')
   assert.deepEqual(wrong, [])
   const at = re => calls.filter(c => re.test(c.label))
   return { result, calls, at, logs, minutes: now, peak, peakBuild }
@@ -94,11 +97,33 @@ const finding = (file, more = {}) => ({ severity: 'medium', file, problem: `wron
 const CHECK = (findings = [], more = {}) => ({ ran: true, passed: !findings.length, command: 'x', output: 'o', left_out: [], findings, ...more })
 const N = (n, f = () => ({})) => Array.from({ length: n }, (_, i) => piece(i + 1, f(i + 1)))
 const F = (n, f = i => finding(`src/f${i}.ts`)) => Array.from({ length: n }, (_, i) => f(i))
+const Q = (...q) => ({ questions: q.map((x, i) => ({ id: `q${i + 1}`, question: x, follow: `follow ${x}` })) })
 const found = (...findings) => ({ findings, count: findings.length, covered: '' })
 const cases = {
   'twenty free pieces: sixteen builders at once, a clean end': async () => {
     const r = await run(ARGS, c => c.label === 'contract T' ? contract(N(20)) : undefined)
     assert.equal(r.result.clean, true); assert.equal(r.peakBuild, 16); assert.equal(r.result.pieces.length, 20)
+  },
+  'what must never go wrong is written down first, reaches the contract, the builders and the reviewers, and one reviewer follows each question through all pieces': async () => {
+    const r = await run(ARGS, c => c.label === 'contract T' ? contract(N(10)) : c.label === 'questions T' ? Q('ONE SIDE WRITES', 'PASS HAS LOOKED') : c.label === 'review question 2' ? found(finding('src/f3.ts', { problem: 'PASS without a look' })) : undefined)
+    const [q, k] = [r.at(/^questions/), r.at(/^contract/)]
+    assert.equal(q.length, 1); assert(k[0].start >= q[0].end); assert(k[0].prompt.includes('Where the plan leaves it open')); assert(q[0].prompt.includes('The step\'s plan: p.md') && q[0].prompt.includes('an empty list is the right answer'))
+    for (const c of r.calls.filter(c => /^(contract|build|review p\d|check contract)/.test(c.label))) assert(c.prompt.includes('\n- ONE SIDE WRITES follow ONE SIDE WRITES\n- PASS HAS LOOKED follow PASS HAS LOOKED\n'), c.label)
+    assert(r.at(/^build/).every(c => c.prompt.includes('write it so that it holds')))
+    const views = r.at(/^review question/); assert.deepEqual(views.map(c => c.label), ['review question 1', 'review question 2'])
+    assert(views[0].prompt.includes('ONE SIDE WRITES follow ONE SIDE WRITES') && !views[0].prompt.includes('PASS HAS LOOKED')); assert(N(10).every(p => views[0].prompt.includes(`${p.id} [${p.files[0]}]`))); assert.equal(new Set(r.at(/^review (question|rules|joins|plan)/).map(c => c.start)).size, 1, 'beside the other sides')
+    assert.deepEqual(r.at(/^fix j1/).flatMap(c => c.writes), ['src/f3.ts']); assert.deepEqual(r.result.questions.map(x => x.question), ['ONE SIDE WRITES', 'PASS HAS LOOKED']); assert.equal(r.result.clean, true)
+  },
+  'a step in which nothing can do harm has no questions, and nobody is told of any; when no agent answers, the run goes on and is not clean': async () => {
+    const none = await run(ARGS, c => c.label === 'contract T' ? contract(N(3)) : undefined)
+    assert.equal(none.at(/^review question/).length, 0); assert(!none.calls.some(c => c.kind !== 'questions' && /must never go wrong/i.test(c.prompt))); assert.equal(none.result.clean, true)
+    const dead = await run(ARGS, c => c.label === 'contract T' ? contract(N(3)) : c.kind === 'questions' ? null : undefined)
+    assert.deepEqual(dead.at(/^questions/).map(c => c.label), ['questions T', 'questions T again']); assert.equal(dead.at(/^build/).length, 3); assert.equal(dead.result.clean, false); assert(/never go wrong/.test(dead.result.not_reviewed[0]))
+    assert.equal((await run({ ...ARGS, findings: F(2) }, () => undefined)).at(/^questions/).length, 0, 'a batch of faults has no plan to ask about')
+  },
+  'nobody waits for another agent: those who work in the folder are told so, and the agent that runs the check is not': async () => {
+    const r = await run({ ...ARGS, check: 'x' }, c => c.label === 'contract T' ? contract(N(3)) : c.label === 'review rules' ? found(finding('src/f1.ts')) : c.kind === 'test' ? CHECK() : undefined)
+    for (const c of r.calls) assert.equal(c.prompt.includes('Wait for nobody: no sleep'), !['commit', 'test'].includes(c.kind), c.label)
   },
   'a finding in an ordinary piece goes straight to its fixer and is reviewed once': async () => {
     const r = await run(ARGS, c => c.label === 'contract T' ? contract(N(20)) : /^review p\d*[02468]$/.test(c.label) ? found(finding(`src/f${c.label.slice(8)}.ts`)) : undefined)
@@ -202,19 +227,11 @@ const cases = {
     const r = await run(ARGS, c => c.label === 'contract T' ? contract(N(2)) : c.label === 'build p1' ? { built: false, summary: '', plan_differences: [], open_items: [], outside: [] } : undefined)
     assert(r.calls.some(c => c.label === 'build p1 second')); assert.equal(r.result.clean, true)
   },
-  'on a critical piece three checkers judge, and what two of them refute is dropped; the builder thinks hard': async () => {
-    const r = await run(ARGS, c => c.label === 'contract T' ? contract([piece(1, { critical: true }), piece(2)]) : /^review p\d$/.test(c.label) ? found(finding(`src/f${c.label.slice(8)}.ts`, { severity: 'low' })) : /^check p1 (code|plan)$/.test(c.label) ? { verdicts: [{ id: 'p1.1', real: false, reason: '' }] } : undefined)
-    assert.equal(r.result.refuted.length, 1); assert.equal(r.at(/^check p1 /).length, 3); assert.equal(r.at(/^check p2/).length, 0); assert.equal(r.at(/^fix p1/).length, 0); assert.equal(r.at(/^build p1$/)[0].opts.effort, 'high'); assert.equal(r.at(/^build p2$/)[0].opts.effort, 'medium')
-  },
-  'only one of three checkers answers, and refutes: the finding goes to the fixer, marked, and is not dropped': async () => {
-    const r = await run(ARGS, c => c.label === 'contract T' ? contract([piece(1, { critical: true }), ...N(6).slice(1)]) : c.label === 'review p1' ? found(finding('src/f1.ts')) : /^check p1 (code|plan)/.test(c.label) ? new Error('limit') : c.label === 'check p1 effects' ? { verdicts: [{ id: 'p1.1', real: false, reason: '' }] } : undefined)
-    assert.equal(r.result.refuted.length, 0); assert(r.at(/^fix p1$/)[0].prompt.includes('too few answered'))
-  },
-  'in a joined round only the owners of critical faults wait for checkers, and a given or required change gets none': async () => {
-    const r = await run(ARGS, c => c.label === 'contract T' ? contract([piece(1, { critical: true }), ...N(9).slice(1)]) : c.label === 'review rules' ? found(...F(8, i => finding(`src/f${i + 1}.ts`, { problem: `r${i}` }))) : undefined, { cap: 40 })
-    const j = r.at(/^fix j1\./), crit = j.find(c => c.writes.includes('src/f1.ts')); assert.equal(r.at(/^check j1 /).length, 3); assert(crit.start >= Math.max(...r.at(/^check j1/).map(c => c.end)))
-    assert(j.filter(c => c !== crit).every(c => c.start < crit.start) || j.length === 1)
-    const given = await run({ ...ARGS, findings: [finding('src/a.ts', { critical: true })] }, () => undefined); assert.equal(given.at(/^check/).length, 0); assert(given.at(/^fix/)[0].prompt.includes('CRITICAL'))
+  'on a critical piece the builder thinks hard and the fixer is told so, and no finding waits for a checker, there or anywhere else': async () => {
+    const r = await run(ARGS, c => c.label === 'contract T' ? contract([piece(1, { critical: true }), ...N(9).slice(1)]) : /^review p[12]$/.test(c.label) ? found(finding(`src/f${c.label.slice(8)}.ts`)) : c.label === 'review rules' ? found(...F(8, i => finding(`src/f${i + 1}.ts`, { problem: `r${i}` }))) : undefined, { cap: 40 })
+    assert.equal(r.at(/^build p1$/)[0].opts.effort, 'high'); assert.equal(r.at(/^build p2$/)[0].opts.effort, 'medium'); assert(r.at(/^fix p1$/)[0].prompt.includes('CRITICAL') && !r.at(/^fix p2$/)[0].prompt.includes('CRITICAL'))
+    assert.deepEqual(r.at(/^check/).map(c => c.label), ['check contract T']); assert.equal(new Set(r.at(/^fix j1\./).map(c => c.start)).size, 1, 'all owners start at once'); assert(r.at(/^fix /).every(c => c.prompt.includes('Nobody checked it before you.')))
+    const given = await run({ ...ARGS, findings: [finding('src/a.ts', { critical: true })] }, () => undefined); assert(given.at(/^fix/)[0].prompt.includes('CRITICAL')); assert(given.at(/^review fix/)[0].prompt.includes('was something changed that was right as it stood'))
   },
   'the usage limit comes in the middle of the build: no new agent is started, the run says why, and is not clean': async () => {
     let built = 0, refused = 0, asked = 0, calls = () => 0
@@ -474,13 +491,12 @@ const cases = {
     for (const [re, yes] of [[/^build p1/, true], [/^review p1/, true], [/^fix p1/, true], [/^contract/, true], [/^check contract/, true], [/^commit/, false]]) assert.equal(r.at(re)[0].prompt.includes('C:/r/RULES.md'), yes, String(re))
     assert(r.at(/^build p1/)[0].prompt.includes('bash piece.sh')); assert(!(await run(ARGS, c => c.label === 'contract T' ? contract(N(1)) : undefined)).at(/^build p1/)[0].prompt.includes('exception'))
   },
-  'the reviewer of a correction sees every file that was changed: a test of the piece that no fault names, and what an owner did whose own faults were refuted': async () => {
+  'the reviewer of a correction sees every file that was changed: a test of the piece that no fault names, and what an owner did who leads none': async () => {
     const r = await run(ARGS, c => c.label === 'contract T' ? contract([piece(1, { files: ['src/f1.ts', 'test/f1.test.ts'] })]) : c.label === 'review p1' ? found(finding('src/f1.ts')) : undefined)
     assert(r.at(/^review fix p1/)[0].prompt.includes('- test/f1.test.ts: git -C'))
     const wide = finding('src/w0.ts', { also_files: Array.from({ length: 11 }, (_, i) => `src/w${i + 1}.ts`), problem: 'wide' })
-    const h = await run({ ...ARGS, critical: true }, c => c.label === 'contract T' ? contract(N(1)) : c.label === 'review rules' ? found(wide, ...['src/w9.ts', 'src/w10.ts', 'src/w11.ts'].map(f => finding(f, { problem: `false ${f}` }))) : c.kind === 'check' && c.label.startsWith('check j1') ? { verdicts: ids(c).map(id => ({ id, real: id === 'j1.1', reason: '' })) }
-      : /^fix j1/.test(c.label) && c.writes.includes('src/w9.ts') ? FIX(c, { files: [...c.writes.map(file => ({ file, before: 'a', after: 'b' })), { file: 'test/claimed.test.ts', before: 'none', after: 'c' }] }) : undefined)
-    assert(h.at(/^review fix j1/).some(c => c.prompt.includes('test/claimed.test.ts'))); assert.equal(h.result.refuted.length, 3)
+    const h = await run(ARGS, c => c.label === 'contract T' ? contract(N(1)) : c.label === 'review rules' ? found(wide) : /^fix j1/.test(c.label) && c.writes.includes('src/w9.ts') ? FIX(c, { files: [...c.writes.map(file => ({ file, before: 'a', after: 'b' })), { file: 'test/claimed.test.ts', before: 'none', after: 'c' }] }) : undefined)
+    assert(h.at(/^fix j1/).length > 1); assert(h.at(/^review fix j1/).some(c => c.prompt.includes('test/claimed.test.ts')))
   },
   'a fixer that changes a file of somebody else is reported': async () => {
     const r = await run(ARGS, c => c.label === 'contract T' ? contract(N(2)) : c.label === 'review p1' ? found(finding('src/f1.ts')) : c.label === 'fix p1' ? FIX(c, { files: [{ file: 'src/f1.ts', before: 'a', after: 'b' }, { file: 'src/f2.ts', before: 'a', after: 'b' }] }) : undefined)
@@ -538,10 +554,10 @@ const cases = {
     const r = await run({ ...ARGS, records: ['docs/'], findings: [finding('src/a.ts'), finding('docs/UI.md')] }, c => c.label === 'fix j1.1' ? FIX(c, { files: [{ file: 'docs/UI.md', before: 'a', after: 'b' }] }) : undefined)
     assert(/docs\/UI\.md, which fix j1\.1 changed/.test(r.result.not_reviewed[0])); assert.equal(r.result.clean, false)
   },
-  'a refuted or rejected finding leaves nothing in the records; a corrected one does, after its correction': async () => {
-    const both = finding('src/f1.ts', { also_files: ['docs/L.md'], problem: 'the cap must be 5' }), go = (critical, verdict, outcome) => run({ ...ARGS, records: ['docs/'] }, c => c.label === 'contract T' ? contract([piece(1, { critical })]) : c.label === 'review p1' ? found(both) : c.kind === 'check' && !c.label.startsWith('check contract') ? { verdicts: ids(c).map(id => ({ id, real: verdict, reason: '' })) } : c.label === 'fix p1' ? FIX(c, {}, outcome) : undefined)
-    const refuted = await go(true, false, 'fixed'), rejected = await go(false, true, 'rejected'), fixed = await go(false, true, 'fixed')
-    assert.equal(refuted.at(/^fix/).length, 0); assert.equal(refuted.result.refuted.length, 1); assert.equal(rejected.at(/^fix records/).length, 0)
+  'a rejected finding leaves nothing in the records; a corrected one does, after its correction': async () => {
+    const both = finding('src/f1.ts', { also_files: ['docs/L.md'], problem: 'the cap must be 5' }), go = outcome => run({ ...ARGS, records: ['docs/'] }, c => c.label === 'contract T' ? contract([piece(1)]) : c.label === 'review p1' ? found(both) : c.label === 'fix p1' ? FIX(c, {}, outcome) : undefined)
+    const rejected = await go('rejected'), fixed = await go('fixed')
+    assert.equal(rejected.at(/^fix records/).length, 0); assert.equal(rejected.result.clean, true)
     assert.equal(fixed.at(/^fix records1$/).length, 1); assert(fixed.at(/^fix records1$/)[0].start >= fixed.at(/^fix p1$/)[0].end); assert.equal(fixed.result.clean, true)
     const open = await run({ ...ARGS, records: ['docs/'], findings: [both] }, c => c.kind === 'fix' ? FIX(c, {}, 'nothing') : undefined); assert.deepEqual(open.result.still_open[0].also_files, ['docs/L.md'])
   },
@@ -573,6 +589,7 @@ const cases = {
     const answer = c => {
       const n = [...c.label].reduce((a, x) => (a * 31 + x.charCodeAt(0)) % 997, 7), piece = /^review p(\d+)$/.exec(c.label), f = `src/f${piece ? piece[1] : n % 12 + 1}.ts`
       if (c.label === 'contract R') return contract(pieces)
+      if (c.kind === 'questions') return Q('one', 'two', 'three')
       if (c.kind === 'build') return { built: true, summary: 's', plan_differences: [], open_items: [], outside: n % 3 ? [] : [finding(f, { problem: `asked by ${c.label}`, also_files: ['docs/A.md'] })] }
       if (piece && n % 3 === 0) return found(finding('docs/D.md', { problem: `noted by ${c.label}` }), finding(f, { problem: `seen by ${c.label}` }))
       if (c.kind === 'review') return n % 2 ? found(finding(f, { problem: `seen by ${c.label}`, also_files: n % 5 ? [] : [`src/g${n % 7 + 1}.ts`, 'docs/B.md'] })) : found()
@@ -598,19 +615,19 @@ const cases = {
       const r = await run(args, c => {
         if (fail && !c.label.startsWith('contract') && rnd(fail) === 0) { failed++; return null }
         if (c.kind === 'contract') return contract(files.map((f, i) => piece(i, { files: [f], needs: rnd(4) ? [] : [`p${rnd(6)}`], critical: !rnd(6) })))
+        if (c.kind === 'questions') return Q(...['x', 'y', 'z'].slice(rnd(4)))
         if (c.kind === 'build') return { built: Boolean(rnd(12)), summary: 's', plan_differences: [], open_items: [], outside: some(c.label, 2) }
         if (c.kind === 'review' || c.label.startsWith('check contract')) { const l = some(c.label, rnd(3) ? 0 : 4); return { findings: l, count: l.length + (rnd(15) ? 0 : 1), covered: '' } }
         if (c.kind === 'join') { const i = ids(c), g = []; i.forEach(id => rnd(3) && g.length ? one(g).push(id) : g.push([id])); return { faults: g.filter(() => rnd(9)).map(l => ({ ids: l, keep: one(l), shared: '', without: rnd(3) ? [] : [{ file: one(all), reason: 'r' }] })), decisions: rnd(5) ? [] : some(c.label, 1) } }
-        if (c.kind === 'check') return { verdicts: ids(c).filter(() => rnd(9)).map(id => ({ id, real: Boolean(rnd(3)), reason: '' })) }
         if (c.kind === 'fix') return { results: ids(c).filter(() => rnd(12)).map(id => ({ id, outcome: one(['fixed', 'fixed', 'fixed', 'nothing', 'elsewhere', 'rejected', 'not-done']), note: 'n' })), files: c.writes.map(file => ({ file, before: 'a', after: 'b' })), outside: some(c.label, rnd(3) ? 0 : 2) }
         if (c.kind === 'commit') return COMMIT({ generated: Boolean(rnd(15)), head: rnd(6) ? `h-${c.label.replace(/ /g, '-')}` : 'h2', left: /round/.test(c.label) && !rnd(5) ? ['?? x'] : [] })
         if (c.kind === 'test') return rnd(8) ? CHECK(some(c.label, rnd(2) ? 0 : 3)) : CHECK(some(c.label, 2), { ran: false, left_out: rnd(2) ? [] : ['x: no result'] })
       }, { cap: 3 + rnd(20), pace: () => 1 + rnd(30) })
-      const R = r.result, end = JSON.stringify([R.fixes, R.refuted, R.still_open]), inPrompt = r.calls.map(c => c.prompt).join('')
+      const R = r.result, end = JSON.stringify([R.fixes, R.still_open]), inPrompt = r.calls.map(c => c.prompt).join('')
       const onlyGenerated = f => [f.file, ...f.also_files].every(p => /gen/.test(p))
       // What a check beside the work finds in the code has a round after it, whatever else the run still does.
       const besides = new Set(r.calls.filter(c => c.kind === 'test' && !c.prompt.includes('on the finished work')).map(c => c.label))
-      for (const f of made) if (besides.has(/^<(.*):\d+>$/.exec(f.problem)[1]) && !R.stopped_on && [f.file, ...f.also_files].some(p => !/gen|docs/.test(p))) assert(r.calls.some(c => c.kind === 'fix' && c.prompt.includes(f.problem)) || JSON.stringify(R.refuted).includes(f.problem), `seed ${seed}: ${f.problem} had no round`)
+      for (const f of made) if (besides.has(/^<(.*):\d+>$/.exec(f.problem)[1]) && !R.stopped_on && [f.file, ...f.also_files].some(p => !/gen|docs/.test(p))) assert(r.calls.some(c => c.kind === 'fix' && c.prompt.includes(f.problem)), `seed ${seed}: ${f.problem} had no round`)
       for (const f of made) if (!onlyGenerated(f) && !end.includes(f.problem)) assert.fail(`seed ${seed}: ${f.problem} ${f.file} is lost (stopped: ${R.stopped_on}; asked about: ${inPrompt.includes(f.problem)})`)
       if (R.clean) { assert(!R.stopped_on && !R.still_open.length && !R.not_built.length && !R.not_reviewed.length && (!args.check || R.checked === 'passed'), `seed ${seed}: clean`); for (const f of R.fixes) assert(f.outcome !== 'not-done' || R.fixes.filter(g => g.problem === f.problem).pop().outcome !== 'not-done', `seed ${seed}: ${f.problem} was never done`) }
     }
@@ -627,9 +644,9 @@ const cases = {
     assert.deepEqual(r.result.still_open.map(f => f.problem), ['LATE']); assert.equal(r.result.clean, false)
   },
   'a batch of faults needs no plan, and no agent is sent to one': async () => {
-    let more = 1 // the reviewer of the first correction finds one more fault on the critical path, which gets its checkers
+    let more = 1 // the reviewer of the first correction finds one more fault on the critical path
     const r = await run({ ...ARGS, plan: undefined, findings: [finding('src/a.ts'), finding('src/b.ts', { critical: true })] }, c => /^review fix/.test(c.label) && more-- > 0 ? found(finding('src/b.ts', { problem: 'new' })) : undefined)
-    assert.equal(r.result.clean, true, JSON.stringify(r.result).slice(0, 400)); assert.equal(r.at(/^check/).length, 3, r.calls.map(c => c.label).join('; '))
+    assert.equal(r.result.clean, true, JSON.stringify(r.result).slice(0, 400)); assert.equal(r.at(/^fix/).length, 2, r.calls.map(c => c.label).join('; '))
     for (const c of r.calls) assert((c.kind === 'commit' || c.prompt.includes('There is no plan')) && !c.prompt.includes('Read the plan'), c.label)
     await assert.rejects(run({ ...ARGS, plan: undefined }, () => null), /"plan" is missing/)
   },
@@ -646,13 +663,13 @@ const cases = {
         if (c.kind === 'test') return CHECK([])
       }, { types })
       const kinds = new Set(r.calls.map(c => c.kind))
-      for (const k of ['contract', 'build', 'review', 'join', 'check', 'fix', 'commit', 'test']) assert(kinds.has(k), `no ${k} in this run: ${[...kinds]}`)
+      for (const k of ['contract', 'questions', 'build', 'review', 'join', 'fix', 'commit', 'test']) assert(kinds.has(k), `no ${k} in this run: ${[...kinds]}`)
       for (const c of r.calls) assert.equal(c.prompt.split('Never end processes by their name').length, 2, c.label)
     }
   },
   'no contract: it stops and says so; a missing argument is refused': async () => {
     const r = await run(ARGS, () => null)
-    assert.equal(r.result.clean, false); assert(r.result.stopped_on); assert.equal(r.calls.length, 2)
+    assert.equal(r.result.clean, false); assert(r.result.stopped_on); assert.deepEqual(r.calls.map(c => c.label), ['questions T', 'questions T again', 'contract T', 'contract T again'])
     await assert.rejects(run({ ...ARGS, model: undefined }, () => null), /"model" is missing/)
   },
 }
