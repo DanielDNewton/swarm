@@ -5,15 +5,25 @@ const fs = require('fs')
 const assert = require('assert')
 const src = fs.readFileSync(require('path').join(__dirname, '..', 'skills', 'swarm', 'swarm-build.js'), 'utf8').replace('export const meta', 'const meta')
 const AsyncFunction = (async () => {}).constructor
+// What comes back from parallel() in a real run is a copy: lists and plain objects keep their form, but a Map or a Set comes as an empty
+// object, a function not at all, and nothing is the same object as before (seen in a run of 2026-12-23).
+const copied = (v, seen = new Map()) => {
+  if (v === null || typeof v !== 'object') return typeof v === 'function' ? undefined : v
+  if (seen.has(v)) return seen.get(v)
+  const out = Array.isArray(v) ? [] : {}
+  seen.set(v, out)
+  for (const k of Object.keys(v)) if (typeof v[k] !== 'function') out[k] = copied(v[k], seen)
+  return out
+}
 const FILES = { contract: 9, build: 7, review: 4, check: 3, fix: 4, commit: 1, join: 2, test: 12 }
 
 async function run(args, answer, { cap = 16, types = true, pace = (label, usual) => usual } = {}) {
   let now = 0, busy = 0, waiting = [], timers = []
-  const calls = [], editing = new Map(), reading = new Map(), logs = []
+  const calls = [], editing = new Map(), reading = new Map(), spared = new Map(), logs = []
   // The script turns an agent's error into "no answer", so what a call does wrong is kept here and looked at after the run.
   const wrong = []
   const must = (ok, what) => { if (!ok) wrong.push(what) }
-  let peak = 0, peakBuild = 0
+  let peak = 0, peakBuild = 0, commits = 0
   const next = () => { while (busy < cap && waiting.length) { busy++; waiting.shift()() } }
   const agent = async (prompt, opts) => {
     if (opts.agentType && !types) throw new Error(`agent({agentType}): agent type '${opts.agentType}' not found. Available agents: claude`)
@@ -31,7 +41,10 @@ async function run(args, answer, { cap = 16, types = true, pace = (label, usual)
     if (kind === 'fix' || kind === 'build') must(writes.length, `${opts.label} has no files`)
     // A reviewer reads the files of its piece or of its faults, and a check without a work tree of its own reads everything.
     const reads = opts.label.startsWith('review fix') ? [...prompt.matchAll(/^- [\w+.-]+\.\d+ ([^:\n]+): /gm)].flatMap(m => m[1].split(', ')).map(f => f.toLowerCase()) : kind === 'test' && !prompt.includes('work tree of its own') ? ['*'] : []
-    const clash = (mine, theirs) => [...theirs].find(([f, who]) => who !== opts.label && (f === '*' || mine.includes('*') || mine.includes(f)))
+    // A commit takes every file, but not those that its commands leave out.
+    if (kind === 'commit') spared.set(opts.label, [...prompt.matchAll(/':\(exclude(?:,icase)?\)([^']+)'/g)].map(m => m[1].toLowerCase()))
+    const free = (f, who) => (spared.get(who) || []).some(s => s.endsWith('/') ? f.startsWith(s) : f === s)
+    const clash = (mine, theirs) => [...theirs].find(([f, who]) => who !== opts.label && (f === '*' ? !mine.every(m => free(m, who)) : mine.includes('*') ? !free(f, opts.label) : mine.includes(f)))
     const x = writes.length && clash(writes, editing); must(!x, `${opts.label} and ${x && x[1]} change ${x && x[0]} at the same time`)
     const y = writes.length && clash(writes, [...reading].flatMap(([who, fs]) => fs.map(f => [f, who]))); must(!y, `${opts.label} changes ${y && y[0]} while ${y && y[1]} reads it`)
     const z = reads.length && clash(reads, editing); must(!z, `${opts.label} reads ${z && z[0]} while ${z && z[1]} changes it`)
@@ -52,10 +65,10 @@ async function run(args, answer, { cap = 16, types = true, pace = (label, usual)
     if (c.kind === 'join') return { faults: ids(c).map(i => ({ ids: [i], keep: i, shared: '' })) }
     if (c.kind === 'check') return { verdicts: ids(c).map(id => ({ id, real: true, reason: 'r' })) }
     if (c.kind === 'fix') return FIX(c)
-    if (c.kind === 'commit') return COMMIT()
+    if (c.kind === 'commit') return COMMIT({ head: `h${++commits + 1}` })
     throw new Error('no answer for ' + c.label)
   }
-  const parallel = ts => Promise.all(ts.map(async t => { try { return await t() } catch (e) { wrong.push(`a part of the script failed: ${e.stack}`); return null } }))
+  const parallel = async ts => copied(await Promise.all(ts.map(async t => { try { return await t() } catch (e) { wrong.push(`a part of the script failed: ${e.stack}`); return null } })))
   let result, failed, over = false
   new AsyncFunction('agent', 'parallel', 'log', 'phase', 'args', src)(agent, parallel, m => logs.push(m), () => {}, args).then(r => { result = r; over = true }, e => { failed = e; over = true })
   while (!over) {
@@ -295,7 +308,7 @@ const cases = {
   'a check that names no {folder} runs once, at the end, when nobody writes; no check means none is claimed': async () => {
     const r = await run({ ...ARGS, check: 'run-it --types' }, c => c.label === 'contract T' ? contract(N(3)) : c.kind === 'test' ? CHECK() : undefined)
     const t = r.at(/^test/)
-    assert.equal(t.length, 1); assert(t[0].prompt.includes('run-it --types') && t[0].prompt.includes('The commit to check: h2')); assert(t[0].start >= Math.max(...r.calls.filter(c => c !== t[0]).map(c => c.end)))
+    assert.equal(t.length, 1); assert(t[0].prompt.includes('run-it --types') && t[0].prompt.includes('The commit to check: h3')); assert(t[0].start >= Math.max(...r.calls.filter(c => c !== t[0]).map(c => c.end)))
     assert.equal(r.at(/^review (older )?tests/).length, 1); assert.equal(r.result.checked, 'passed'); assert.equal(r.result.clean, true)
     assert.equal((await run(ARGS, c => c.label === 'contract T' ? contract(N(3)) : undefined)).result.checked, 'not asked for')
   },
@@ -312,6 +325,129 @@ const cases = {
   'an early check that does not run stops nothing: the last one decides': async () => {
     const r = await run({ ...ARGS, check: 'x {folder}' }, c => c.label === 'contract T' ? contract(N(2)) : c.label === 'test T 1' ? CHECK([], { ran: false }) : c.kind === 'test' ? CHECK() : undefined)
     assert.equal(r.at(/^test/).length, 2); assert(!r.at(/^test T 2/)[0].prompt.includes('later run')); assert.equal(r.result.checked, 'passed'); assert.equal(r.result.clean, true)
+  },
+  'a check that was cut off keeps what it found: the causes are corrected, and it runs again with what had no result': async () => {
+    let commits = 0
+    const hang = finding('test/hang.sh', { severity: 'high', problem: 'HANGS' })
+    const r = await run({ ...ARGS, check: 'x', findings: F(1) }, c => c.label === 'test T 1' ? CHECK([hang], { ran: false, left_out: ['test/other.sh: no result'] }) : c.kind === 'test' ? CHECK() : c.kind === 'commit' ? COMMIT({ head: `h${++commits + 1}` }) : undefined)
+    assert.deepEqual(r.at(/^fix j2/).flatMap(c => c.writes), ['test/hang.sh']); const [one, two] = r.at(/^test/)
+    assert(/A part that never|a part of it hangs/.test(one.prompt) && one.prompt.includes('find what it waits for')); assert(two.prompt.includes('Everything that has no result yet is run too') && two.prompt.includes('test/other.sh: no result') && two.prompt.includes('test/hang.sh'))
+    assert.deepEqual(r.result.checks.map(x => [x.head, x.ran, x.passed, x.failures]), [['h2', false, false, 1], ['h3', true, true, 0]]); assert(r.logs.some(l => /was cut off, 1 causes/.test(l))); assert.equal(r.result.checked, 'passed'); assert.equal(r.result.clean, true)
+    // A check that is cut off every time is a failed check, and what it found stays open.
+    const none = await run({ ...ARGS, check: 'x', findings: F(1) }, c => c.kind === 'test' ? CHECK([], { ran: false, passed: true }) : undefined); assert.deepEqual(none.result.checks.map(x => [x.ran, x.passed]), [[false, false]]); assert.equal(none.result.checked, 'not run')
+    const never = await run({ ...ARGS, check: 'x', findings: F(1) }, c => c.kind === 'test' ? CHECK([hang], { ran: false }) : undefined)
+    assert.equal(never.at(/^test/).length, 3); assert.equal(never.result.checked, 'failed'); assert.equal(never.result.still_open.length, 1); assert.equal(never.result.clean, false)
+  },
+  'a check that was cut off before anything failed is no failure and no pass: what has no result is run next, three times at most': async () => {
+    const short = CHECK([], { ran: false, passed: false, left_out: ['test/slow.sh: no result'] }), args = { ...ARGS, check: 'x', findings: F(1) }
+    const r = await run(args, c => c.label === 'test T 1' ? short : c.kind === 'test' ? CHECK() : undefined)
+    assert.equal(r.at(/^test/).length, 2); assert(r.at(/^test T 2/)[0].prompt.includes('later run') && r.at(/^test T 2/)[0].prompt.includes('test/slow.sh: no result')); assert.equal(r.at(/^commit/).length, 1); assert.equal(r.result.checked, 'passed'); assert.equal(r.result.clean, true)
+    const never = await run(args, c => c.kind === 'test' ? short : undefined); assert.equal(never.at(/^test/).length, 3); assert.equal(never.result.checked, 'not run'); assert.equal(never.result.clean, false)
+    // Beside the work it is tried again beside a later round.
+    const early = await run({ ...ARGS, check: 'x {folder}' }, c => c.label === 'contract T' ? contract(N(2)) : c.label === 'review rules' || /^review fix j[12]/.test(c.label) ? found(finding('src/f1.ts')) : c.label === 'test T 1' ? short : c.kind === 'test' ? CHECK() : undefined)
+    assert(early.at(/^commit T round 2/).length && early.at(/^test T 2/)[0].prompt.includes('test/slow.sh: no result')); assert.equal(early.result.clean, true)
+  },
+  'the agent that runs the check is told what counts as a run, to name what never started, and to end only the part that hangs': async () => {
+    const p = (await run({ ...ARGS, check: 'x', findings: F(1) }, c => c.kind === 'test' ? CHECK() : undefined)).at(/^test/)[0].prompt
+    for (const words of ['end only that part', 'also one that never started because a part before it failed', 'look there before you start anything', 'both runs together are then the check', 'not with Get-CimInstance']) assert(p.includes(words), words)
+  },
+  'after a check that failed, its causes are corrected, that is committed, and it runs again beside the next round; what it finds then gets a round of its own': async () => {
+    let commits = 0
+    const r = await run({ ...ARGS, tests: ['test/'], check: 'run-it {folder}' }, c => c.label === 'contract T' ? contract(N(4)) : c.label === 'review rules' ? found(finding('src/f1.ts')) : c.label === 'test T 1' ? CHECK([finding('src/f2.ts', { problem: 'ONE' })])
+      : c.label === 'review fix j2' || c.label === 'review fix j2.1' ? found(finding('src/f3.ts')) : c.label === 'test T 2' ? CHECK([finding('src/f4.ts', { problem: 'TWO' })]) : c.kind === 'test' ? CHECK() : c.kind === 'commit' ? COMMIT({ head: `h${++commits + 1}` }) : undefined, { pace: (l, usual) => l === 'test T 2' ? 30 : usual })
+    assert.deepEqual(r.at(/^commit/).map(c => c.label), ['commit T pieces', 'commit T round 2', 'commit T'])
+    const [one, two, three] = r.at(/^test/), at = re => r.at(re)[0]
+    assert(at(/^fix j2/).prompt.includes('ONE') && at(/^fix j2/).end <= at(/^commit T round 2/).start); assert(two.start >= at(/^commit T round 2/).end)
+    assert(two.prompt.includes('beside the work: what 2 rounds corrected is in it') && two.prompt.includes('The commit to check: h3') && two.prompt.includes('diff --name-only h2 h3')); assert(at(/^fix j3/).start < two.end, 'nobody waits for it'); assert(at(/^fix j3/).start >= at(/^commit T round 2/).end)
+    assert(at(/^fix j4/).prompt.includes('TWO') && at(/^fix j4/).start >= two.end); assert.equal(three.start >= at(/^commit T$/).end, true); assert(three.prompt.includes('on the finished work') && three.prompt.includes('diff --name-only h3 h4'))
+    assert.deepEqual(r.result.checks.map(x => [x.head, x.early, x.passed]), [['h2', true, false], ['h3', true, false], ['h4', false, true]]); assert.equal(r.result.clean, true)
+  },
+  'the check runs beside later rounds only when the one before did not pass and a round is left for what it finds': async () => {
+    const more = c => /^review fix j/.test(c.label) ? found(finding('src/f1.ts')) : undefined
+    const good = await run({ ...ARGS, check: 'x {folder}' }, c => c.label === 'contract T' ? contract(N(2)) : c.label === 'review rules' ? found(finding('src/f1.ts')) : c.kind === 'test' ? CHECK() : more(c))
+    assert.equal(good.at(/^commit T round/).length, 0); assert.equal(good.at(/^test/).length, 2); assert.equal(good.at(/^fix j\d/).length, 3)
+    // The findings never end, and every check fails: the rounds stop all the same, and each check beside the work had a round after it.
+    const bad = await run({ ...ARGS, check: 'x {folder}' }, c => c.label === 'contract T' ? contract(N(2)) : c.label === 'review rules' ? found(finding('src/f1.ts')) : c.kind === 'test' ? CHECK([finding('src/f2.ts', { problem: c.label })]) : more(c))
+    const last = bad.calls.findIndex(c => c.label === 'commit T'), rounds = bad.calls.slice(0, last).filter(c => /^fix j\d+(\.1)?$/.test(c.label)).length; assert(rounds <= 5, `${rounds} rounds`)
+    for (const t of bad.calls.slice(0, last).filter(c => c.kind === 'test')) assert(bad.at(/^fix j/).some(c => c.start >= t.end && c.prompt.includes(`problem: ${t.label}\n`)), `${t.label} has no round`)
+    // One that did not run is tried again beside a later round.
+    const deaf = await run({ ...ARGS, check: 'x {folder}' }, c => c.label === 'contract T' ? contract(N(2)) : c.label === 'review rules' ? found(finding('src/f1.ts')) : c.label === 'test T 1' ? CHECK([], { ran: false }) : c.kind === 'test' ? CHECK() : more(c))
+    assert(deaf.at(/^test T 2/)[0].prompt.includes('beside the work')); assert(!deaf.at(/^test T 2/)[0].prompt.includes('later run')); assert.equal(deaf.result.checked, 'passed')
+    // Findings that are given come from a check that failed: it runs again beside the second round.
+    const given = await run({ ...ARGS, check: 'x {folder}', findings: F(2) }, c => c.label.startsWith('review fix j1') ? found(finding('src/f1.ts')) : c.kind === 'test' ? CHECK() : undefined)
+    assert.deepEqual(given.at(/^commit/).map(c => c.label), ['commit T round 1', 'commit T']); assert.equal(given.at(/^test T 1/)[0].start < given.at(/^fix j2/)[0].end, true); assert.equal(given.result.clean, true)
+    // One beside the work that passed is not repeated beside the rounds after it.
+    const once = await run({ ...ARGS, check: 'x {folder}', findings: F(2) }, c => /^review fix j[12]/.test(c.label) ? found(finding('src/f1.ts')) : c.kind === 'test' ? CHECK() : undefined)
+    assert(once.at(/^fix j3/).length); assert.deepEqual(once.at(/^commit/).map(c => c.label), ['commit T round 1', 'commit T'])
+    // The fifth round is the last one, so nothing runs beside it that could find more: the last check does that.
+    const tight = await run({ ...ARGS, records: ['docs/'], check: 'x {folder}' }, c => c.label === 'contract T' ? contract(N(2)) : c.label === 'review rules' || /^review fix j2/.test(c.label) ? found(finding('src/f1.ts')) : c.label === 'test T 1' || c.label === 'test T 2' ? CHECK([finding('src/f2.ts')])
+      : /^review fix j4/.test(c.label) ? found(finding('docs/a.md')) : c.label === 'fix records1' ? FIX(c, { outside: [finding('src/f1.ts')] }) : c.kind === 'test' ? CHECK() : undefined)
+    assert(tight.at(/^fix j5/).length); assert.deepEqual(tight.at(/^commit/).map(c => c.label), ['commit T pieces', 'commit T round 2', 'commit T']); assert.equal(tight.result.clean, true)
+    const many = await run({ ...ARGS, check: 'x {folder}', findings: F(2) }, c => c.label === 'review fix j1' || c.label === 'review fix j1.1' ? found(...F(9)) : c.kind === 'test' ? CHECK() : undefined)
+    assert.equal(many.at(/^commit T round 1/)[0].start, many.at(/^join j2/)[0].start, 'nobody waits for the commit while the findings are joined')
+    const plain = await run({ ...ARGS, check: 'x', findings: F(2) }, c => c.label.startsWith('review fix j1') ? found(finding('src/f1.ts')) : c.kind === 'test' ? CHECK() : undefined)
+    assert.equal(plain.at(/^commit/).length, 1); assert.equal(plain.at(/^test/).length, 1)
+    // The same after a last check that failed: its causes are corrected first, and what their reviewer finds is corrected beside the next check.
+    const late = await run({ ...ARGS, check: 'x {folder}', findings: F(1) }, c => c.label === 'test T 1' ? CHECK([finding('src/f5.ts')]) : c.label.startsWith('review fix j2') ? found(finding('src/f6.ts')) : c.kind === 'test' ? CHECK() : undefined)
+    assert.deepEqual(late.at(/^commit/).map(c => c.label), ['commit T', 'commit T round 2', 'commit T 2']); assert.deepEqual(late.result.checks.map(x => x.early), [false, true, false]); assert.equal(late.result.clean, true)
+    // Work that could not be committed is not checked beside the round, and the last check decides.
+    const loose = await run({ ...ARGS, check: 'x {folder}', findings: F(2) }, c => c.label.startsWith('review fix j1') ? found(finding('src/f1.ts')) : c.label.startsWith('commit T round') ? COMMIT({ left: [' M src/f0.ts'] }) : c.kind === 'test' ? CHECK() : undefined)
+    assert.deepEqual(loose.result.checks.map(x => x.early), [false]); assert.equal(loose.result.clean, true)
+  },
+  'what the check beside the work finds gets a round, and what that round leaves gets one too: the run ends clean when the last check passes': async () => {
+    const done = new Set()
+    const r = await run({ ...ARGS, check: 'x {folder}', findings: [finding('src/a.ts')] }, c => {
+      if (c.label === 'review fix j1.1') return found(finding('src/a.ts', { problem: 'again' }))
+      if (c.kind === 'fix') { c.writes.forEach(f => done.add(f)); return FIX(c, c.writes.includes('src/x.ts') ? { outside: [finding('src/caller.ts', { problem: 'CALLER' })] } : {}) }
+      if (c.kind === 'commit') return COMMIT({ head: `h-${[...done].sort().join('+')}` })
+      if (c.kind === 'test') { const h = /The commit to check: (\S+)\./.exec(c.prompt)[1]; return CHECK(['src/x.ts', 'src/caller.ts'].filter(f => !h.includes(f)).slice(0, 1).map(f => finding(f))) }
+    })
+    assert(r.at(/^fix j4/)[0].prompt.includes('CALLER')); assert.deepEqual(r.result.still_open, []); assert.equal(r.result.checked, 'passed'); assert.equal(r.result.clean, true)
+  },
+  'in the round before a check nothing waits, and a commit that was checked is not checked again beside the work': async () => {
+    // A fault in the code and one in a test: both are corrected at once, because a check that runs before the second is corrected could only fail.
+    const both = await run({ ...ARGS, tests: ['test/'], check: 'x {folder}', findings: [finding('src/a.ts'), finding('test/a.test.ts')] }, c => c.kind === 'test' ? CHECK() : undefined)
+    assert.deepEqual(both.at(/^fix/).flatMap(c => c.writes).sort(), ['src/a.ts', 'test/a.test.ts']); assert(both.at(/^fix/).every(c => c.label.startsWith('fix j1'))); assert.equal(both.at(/^test/).length, 1); assert.equal(both.result.clean, true)
+    // Nothing was changed, so the commit is the one that failed before.
+    let asked = 0
+    const same = await run({ ...ARGS, check: 'x {folder}', findings: F(1) }, c => /^fix j2/.test(c.label) ? FIX(c, { files: [] }, asked++ ? 'fixed' : 'not-done') : c.label === 'test T 1' ? CHECK([finding('src/f3.ts')]) : c.kind === 'test' ? CHECK() : c.kind === 'commit' ? COMMIT({ head: /round 2/.test(c.label) || c.label === 'commit T' ? 'h2' : 'h3' }) : undefined)
+    assert(same.at(/^commit T round 2/).length); assert.deepEqual(same.result.checks.map(x => [x.head, x.early]), [['h2', false], ['h3', false]]); assert.equal(same.result.clean, true)
+  },
+  'a commit between two rounds that is refused: the fixers still read the last correction of files in other hands': async () => {
+    const many = (f, t) => F(7, i => finding(f, { problem: `${t}${i}` }))
+    const r = await run({ ...ARGS, check: 'x {folder}', findings: [...many('src/a.ts', 'a'), ...many('src/b.ts', 'b')] }, c => c.kind === 'fix' ? FIX(c, { files: c.writes.map(file => ({ file, before: 'x', after: `id-of-${file}-in-${c.label.slice(4, 6)}` })), outside: c.label.startsWith('fix j1') ? many(c.writes[0], 'more') : [] })
+      : c.label === 'commit T round 1' ? COMMIT({ head: 'h0', left: [' M src/a.ts', ' M src/b.ts'], note: 'hook' }) : c.kind === 'test' ? CHECK() : undefined)
+    assert(r.at(/^fix j2/).find(c => c.writes[0] === 'src/a.ts').prompt.includes('git -C C:/w/t show <id>: src/b.ts id-of-src/b.ts-in-j1')); assert.equal(r.result.checks.filter(x => x.early).length, 0)
+  },
+  'what a fixer that stopped has left is not committed before somebody has finished it': async () => {
+    const r = await run({ ...ARGS, check: 'x {folder}', findings: F(2) }, c => /^fix j1/.test(c.label) ? null : /^review fix j2/.test(c.label) ? found(finding('src/f1.ts')) : c.kind === 'test' ? CHECK() : undefined)
+    assert(r.at(/^fix j2/).length); assert.deepEqual(r.at(/^commit/).map(c => c.label), ['commit T round 2', 'commit T']); assert.equal(r.result.clean, true)
+  },
+  'the reviewer of a fault with several owners is asked the same, whichever owner is done last': async () => {
+    const wide = finding('src/w0.ts', { also_files: F(19, i => `src/w${i + 1}.ts`) }), seen = []
+    for (const slow of ['fix j1.1', 'fix j1.3']) seen.push((await run({ ...ARGS, findings: [wide] }, () => undefined, { pace: (l, usual) => l === slow ? 50 : usual })).at(/^review fix j1/)[0].prompt)
+    assert(/owner of/.test(seen[0])); assert.equal(seen[0], seen[1])
+  },
+  'a writer of the records makes a new file only where the records are': async () => {
+    const at = file => run({ ...ARGS, records: ['docs/'], findings: [finding('docs/a.md')] }, c => c.label === 'fix records1' ? FIX(c, { files: [{ file: 'docs/a.md', before: 'x', after: 'y' }, { file, before: 'none', after: 'z' }] }) : undefined)
+    const good = await at('docs/new.md'), bad = await at('src/new.ts')
+    assert(good.at(/^fix records1/)[0].prompt.includes('only where the record files are: docs/')); assert.equal(good.result.clean, true); assert(/src\/new\.ts/.test(bad.result.not_reviewed[0])); assert.equal(bad.result.clean, false)
+  },
+  'the last look at the decisions answers for the looks before it': async () => {
+    const r = await run({ ...ARGS, decisions: 'd.md', findings: F(1) }, c => c.label === 'join last' ? { faults: [], decisions: [] } : c.kind === 'join' ? { faults: ids(c).map(i => ({ ids: [i], keep: i, shared: '' })), decisions: [finding('src/f1.ts', { problem: `decision of ${c.label}` })] } : undefined)
+    assert.deepEqual(r.result.not_reviewed, []); assert.equal(r.result.clean, true)
+  },
+  'the commit between two rounds leaves the record files out, because their writer may be at work': async () => {
+    const r = await run({ ...ARGS, records: ['docs/', 'C:\\w\\t\\limits.json', 'D:/other/list.md', '../beside/list.md'], check: 'x {folder}' }, c => c.label === 'contract T' ? contract(N(2)) : c.label === 'review rules' ? found(finding('src/f1.ts', { also_files: ['docs/a.md'] }), finding('docs/b.md')) : c.label === 'test T 1' ? CHECK([finding('src/f2.ts')]) : c.kind === 'test' ? CHECK()
+      : /^review fix j2/.test(c.label) ? found(finding('src/f1.ts'), finding('docs/c.md')) : undefined, { pace: (l, usual) => l.startsWith('fix records') ? 200 : usual })
+    const [between, last] = [r.at(/^commit T round 2/)[0], r.at(/^commit T$/)[0]], out = "-- . ':(exclude,icase)docs/' ':(exclude,icase)limits.json'"
+    assert.equal(between.prompt.split(out).length, 3); assert(between.prompt.includes('Another agent may write the record files')); assert(!last.prompt.includes('exclude') && last.prompt.includes('No other agent writes in the folder now')); assert(!r.at(/^commit T pieces/)[0].prompt.includes('exclude'))
+    assert(!/icase\)(D:|\.\.)/.test(between.prompt), 'git knows no path outside its folder')
+    assert(r.at(/^fix records/).some(c => c.start < between.start && c.end > between.end), 'the writer was at work'); assert.equal(r.result.clean, true)
+  },
+  'the first agent learns how the check runs the tests, and cuts what would keep one builder longer than the others': async () => {
+    const a = await run({ ...ARGS, check: 'run-it {folder} --as nobody' }, c => c.label === 'contract T' ? contract(N(2)) : c.kind === 'test' ? CHECK() : undefined), b = await run(ARGS, c => c.label === 'contract T' ? contract(N(2)) : undefined)
+    const p = a.at(/^contract/)[0].prompt; assert(p.includes('run-it <a work tree of the step> --as nobody') && p.includes('the user') && p.includes('about 700 lines')); assert(!b.at(/^contract/)[0].prompt.includes('This check will run them'))
   },
   'what the last check finds is corrected by all owners at once, committed and checked again, also when the rounds before it are used up': async () => {
     let commits = 0
@@ -426,7 +562,7 @@ const cases = {
   },
   'the last check is told what the early one left out': async () => {
     const r = await run({ ...ARGS, check: 'x {folder}' }, c => c.label === 'contract T' ? contract(N(2)) : c.label === 'test T 1' ? CHECK([], { left_out: ['test/registry.test.ts: not written yet'] }) : c.kind === 'test' ? CHECK() : undefined)
-    assert(r.at(/^test T 2/)[0].prompt.includes('left out as "not written yet": test/registry.test.ts'))
+    assert(r.at(/^test T 2/)[0].prompt.includes('left out as "not written yet" or without a result: test/registry.test.ts'))
   },
   'decisions reach fixers and reviewers, and when the last look still found one the run is not clean': async () => {
     const r = await run({ ...ARGS, decisions: 'C:/x/decisions.md', findings: F(1) }, c => c.kind === 'join' ? { faults: [], decisions: [finding('src/f1.ts', { problem: 'decision 7' })] } : undefined)
@@ -441,6 +577,7 @@ const cases = {
       if (piece && n % 3 === 0) return found(finding('docs/D.md', { problem: `noted by ${c.label}` }), finding(f, { problem: `seen by ${c.label}` }))
       if (c.kind === 'review') return n % 2 ? found(finding(f, { problem: `seen by ${c.label}`, also_files: n % 5 ? [] : [`src/g${n % 7 + 1}.ts`, 'docs/B.md'] })) : found()
       if (c.kind === 'fix') return FIX(c, { outside: n % 4 ? [] : [finding(n % 8 ? f : 'docs/C.md', { problem: `asked by ${c.label}` })] }, ['fixed', 'fixed', 'fixed', 'nothing', 'rejected'][n % 5])
+      if (c.kind === 'commit') return COMMIT({ head: `head-of-${c.label.replace(/ /g, '-')}` })
       if (c.kind === 'test') return CHECK(c.label === 'test R 1' ? [finding('src/f2.ts', { problem: 'early' })] : [])
     }
     const seen = []
@@ -451,7 +588,7 @@ const cases = {
     for (let k = 1; k < seen.length; k++) if (seen[k] !== seen[0]) { const [a, b] = [JSON.parse(seen[0]), JSON.parse(seen[k])], i = a.findIndex(([l, p], i) => !b[i] || b[i][0] !== l || b[i][1] !== p); assert.fail(`run ${k} differs at ${a[i] && a[i][0]} / ${b[i] && b[i][0]}`) }
   },
   'three hundred runs with random answers and failures: every finding ends somewhere, the run ends, and clean is never said of a run that is not': async () => {
-    for (let seed = 1; seed <= (Number(process.env.SEEDS) || 300); seed++) {
+    for (let first = Number(process.env.FROM) || 1, seed = first; seed < first + (Number(process.env.SEEDS) || 300); seed++) {
       let x = seed * 7919; const rnd = n => { x = (x * 48271) % 2147483647; return x % n }, one = a => a[rnd(a.length)]
       const all = ['src/a.ts', 'src/B.ts', './src/c.ts', 'C:\\w\\t\\src\\d.ts', 'src/e.ts', 'test/a.test.ts', 'test/b.test.ts', 'docs/A.md', 'docs/B.md', 'gen/x.ts', 'src/new.ts'], fail = one([0, 0, 0, 3, 5, 12]), made = []
       const some = (who, most) => Array.from({ length: rnd(most + 1) }, (_, i) => { const f = finding(one(all), { also_files: Array.from({ length: rnd(4) }, () => one(all)), problem: `<${who}:${i}>`, severity: one(['high', 'medium', 'low']), ...(rnd(9) ? {} : { critical: true }) }); made.push(f); return f })
@@ -466,11 +603,14 @@ const cases = {
         if (c.kind === 'join') { const i = ids(c), g = []; i.forEach(id => rnd(3) && g.length ? one(g).push(id) : g.push([id])); return { faults: g.filter(() => rnd(9)).map(l => ({ ids: l, keep: one(l), shared: '', without: rnd(3) ? [] : [{ file: one(all), reason: 'r' }] })), decisions: rnd(5) ? [] : some(c.label, 1) } }
         if (c.kind === 'check') return { verdicts: ids(c).filter(() => rnd(9)).map(id => ({ id, real: Boolean(rnd(3)), reason: '' })) }
         if (c.kind === 'fix') return { results: ids(c).filter(() => rnd(12)).map(id => ({ id, outcome: one(['fixed', 'fixed', 'fixed', 'nothing', 'elsewhere', 'rejected', 'not-done']), note: 'n' })), files: c.writes.map(file => ({ file, before: 'a', after: 'b' })), outside: some(c.label, rnd(3) ? 0 : 2) }
-        if (c.kind === 'commit') return COMMIT({ generated: Boolean(rnd(15)) })
-        if (c.kind === 'test') return rnd(15) ? CHECK(some(c.label, rnd(2) ? 0 : 3)) : CHECK([], { ran: false })
+        if (c.kind === 'commit') return COMMIT({ generated: Boolean(rnd(15)), head: rnd(6) ? `h-${c.label.replace(/ /g, '-')}` : 'h2', left: /round/.test(c.label) && !rnd(5) ? ['?? x'] : [] })
+        if (c.kind === 'test') return rnd(8) ? CHECK(some(c.label, rnd(2) ? 0 : 3)) : CHECK(some(c.label, 2), { ran: false, left_out: rnd(2) ? [] : ['x: no result'] })
       }, { cap: 3 + rnd(20), pace: () => 1 + rnd(30) })
       const R = r.result, end = JSON.stringify([R.fixes, R.refuted, R.still_open]), inPrompt = r.calls.map(c => c.prompt).join('')
       const onlyGenerated = f => [f.file, ...f.also_files].every(p => /gen/.test(p))
+      // What a check beside the work finds in the code has a round after it, whatever else the run still does.
+      const besides = new Set(r.calls.filter(c => c.kind === 'test' && !c.prompt.includes('on the finished work')).map(c => c.label))
+      for (const f of made) if (besides.has(/^<(.*):\d+>$/.exec(f.problem)[1]) && !R.stopped_on && [f.file, ...f.also_files].some(p => !/gen|docs/.test(p))) assert(r.calls.some(c => c.kind === 'fix' && c.prompt.includes(f.problem)) || JSON.stringify(R.refuted).includes(f.problem), `seed ${seed}: ${f.problem} had no round`)
       for (const f of made) if (!onlyGenerated(f) && !end.includes(f.problem)) assert.fail(`seed ${seed}: ${f.problem} ${f.file} is lost (stopped: ${R.stopped_on}; asked about: ${inPrompt.includes(f.problem)})`)
       if (R.clean) { assert(!R.stopped_on && !R.still_open.length && !R.not_built.length && !R.not_reviewed.length && (!args.check || R.checked === 'passed'), `seed ${seed}: clean`); for (const f of R.fixes) assert(f.outcome !== 'not-done' || R.fixes.filter(g => g.problem === f.problem).pop().outcome !== 'not-done', `seed ${seed}: ${f.problem} was never done`) }
     }
@@ -482,12 +622,22 @@ const cases = {
     const none = await run({ ...ARGS, decisions: 'C:/x/decisions.md', check: 'npm test', findings: F(1) }, c => c.label === 'join last' ? { faults: [], decisions: [] } : late(c)); assert.equal(none.result.clean, true)
     const dead = await run({ ...ARGS, decisions: 'C:/x/decisions.md', check: 'npm test', findings: F(1) }, c => /^join last/.test(c.label) ? null : late(c)); assert.equal(dead.result.clean, false)
   },
+  'a late decision that asks only for the record files is not lost either': async () => {
+    const r = await run({ ...ARGS, decisions: 'd.md', records: ['docs/'], findings: F(1) }, c => c.label === 'join last' ? { faults: [], decisions: [finding('docs/a.md', { problem: 'LATE' })] } : undefined)
+    assert.deepEqual(r.result.still_open.map(f => f.problem), ['LATE']); assert.equal(r.result.clean, false)
+  },
   'a batch of faults needs no plan, and no agent is sent to one': async () => {
     let more = 1 // the reviewer of the first correction finds one more fault on the critical path, which gets its checkers
     const r = await run({ ...ARGS, plan: undefined, findings: [finding('src/a.ts'), finding('src/b.ts', { critical: true })] }, c => /^review fix/.test(c.label) && more-- > 0 ? found(finding('src/b.ts', { problem: 'new' })) : undefined)
     assert.equal(r.result.clean, true, JSON.stringify(r.result).slice(0, 400)); assert.equal(r.at(/^check/).length, 3, r.calls.map(c => c.label).join('; '))
     for (const c of r.calls) assert((c.kind === 'commit' || c.prompt.includes('There is no plan')) && !c.prompt.includes('Read the plan'), c.label)
     await assert.rejects(run({ ...ARGS, plan: undefined }, () => null), /"plan" is missing/)
+  },
+  'a piece check that names tests is refused: every builder would run them on this computer at once': async () => {
+    const go = piece_check => run({ ...ARGS, piece_check }, c => c.label === 'contract T' ? contract(N(2)) : undefined)
+    for (const bad of ['bash C:/kit/tests/check.sh <own files and own tests>; at most 4 of these at once', 'npm test -- <files>', 'npx vitest run <file>', 'python -m pytest <file>', 'node --test <file>']) await assert.rejects(go(bad), /names tests/, bad)
+    for (const good of ['npx tsc --noEmit <files>', 'bash -n <file>, and it runs no tests', 'python -m py_compile <file>; never run a test here', undefined]) assert.equal((await go(good)).result.clean, true, String(good))
+    const r = await go('npx tsc --noEmit <files>'); assert(r.calls.length > 4 && r.calls.every(c => c.prompt.includes("somebody's workplace") && c.prompt.includes('not a single test')))
   },
   'every agent of every kind is told once never to end a process by its name': async () => {
     for (const types of [true, false]) {

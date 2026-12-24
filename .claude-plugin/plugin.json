@@ -1,6 +1,6 @@
 {
   "name": "swarm",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Cuts a workflow into many small pieces that start together, so far more agents work at once. Claude decides for each task whether that helps, and tells you what it chose",
   "author": { "name": "DanielDNewton" },
   "repository": "https://github.com/DanielDNewton/swarm",

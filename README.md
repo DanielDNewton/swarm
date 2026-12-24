@@ -34,7 +34,7 @@ and systems are not tested. It sends nothing over the network.
 
 ## What it does
 
-There is no command and no switch. The plugin adds four things:
+There is no command and no switch. The plugin adds five things:
 
 - **A rule at the start of each session.** Before Claude writes a workflow, it decides
   whether a swarm helps.
@@ -46,7 +46,12 @@ There is no command and no switch. The plugin adds four things:
   that is started by its name is not checked.
 - **A build script,** `swarm-build.js`, that Claude uses for builds and for batches of
   fixes.
-- **Two small agent types** for that script. They start with about 7,000 tokens. A usual
+- **A reading script,** `read-build.js`. Agents that had no part in a build read it, and
+  fresh agents test each finding. In its first use 40 agents read the critical programs of
+  a build that had been stopped and whose tests nearly all passed. In 9 minutes they
+  confirmed 40 faults, four of them serious. 39 were then corrected, and one turned out
+  to be no fault.
+- **Two small agent types** for these scripts. They start with about 7,000 tokens. A usual
   agent starts with the full text of your rules files, memory and tool lists, which was
   about 55,000 tokens in our project. The small ones do not load your CLAUDE.md, so the
   script uses them only when it is told which files hold the project's rules.
@@ -85,8 +90,18 @@ work was split up, so the real gain is smaller. The smallest batch gained almost
 
 The first full build, with version 0.1, wrote 126 changed lines a minute. Seventeen
 builds before the plugin wrote 47 at the median, for about the same tokens per line. One
-agent still worked alone for half of that build. Version 0.2 takes out what we found to
-be the causes. It has run on a small practice project, and not yet on a large build.
+agent still worked alone for half of that build. The first real build with version 0.2 was as
+large: it wrote 160 lines a minute, for less than half the tokens. They were different
+jobs. One agent again worked alone for half of the time, because one test that hung kept
+the last check waiting, and one very long file kept the others waiting. Version 0.3.0
+changes both. In a replay with the recorded answers and times, the change to the check
+alone brings that build from 92 to 80 minutes.
+
+A second real build had to be stopped. Its agents ran their own tests on the computer
+that we work on, up to 21 at once, and its desktop froze. Since version 0.3.0 the script
+does not allow that: its agents run no tests, and one agent runs your check command.
+The first real run after that corrected 58 faults with 66 agents in 45 minutes, and every
+test passed at its end.
 
 **It uses your allowance faster,** because more agents run at once. Two large swarms at
 a time are the most that the rule allows on one computer: 32 agents that started
@@ -105,8 +120,10 @@ together put ours at 96% processor load.
 5. From eight findings on, one agent puts together those that are the same fault. Then
    every fault goes to the owners of its files, and all owners work at once. A fault with
    several owners is reviewed as a whole.
-6. One agent commits, the check runs on that commit, and its failures are corrected the
-   same way.
+6. After a check that failed, its causes are corrected first. Then the check runs again
+   beside the next round of corrections.
+7. At the end one agent commits, the check runs on that commit, and its failures are
+   corrected the same way. A check that is cut off keeps what it found.
 
 What a reviewer finds about money, data safety and formats is judged by three checkers
 first. For the rest, the agent that corrects a finding tests it first, and a second one
@@ -133,9 +150,9 @@ sessions.
 
 ## How wide a run was
 
-Claude looks at this after each swarm and tells you: how many agents worked at once, and
-for how much of the time one worked alone. You can ask for it for any run. By hand, in a
-clone of this repository:
+Claude looks at this after each swarm and tells you: how many agents worked at once, for
+how much of the time one worked alone, and which ones those were. You can ask for it for
+any run. By hand, in a clone of this repository:
 
 ```
 node skills/swarm/width.mjs "<full path of .claude/projects/<project>/<session>/workflows/wf_<id>.json>"
@@ -148,9 +165,10 @@ node skills/swarm/width.mjs "<full path of .claude/projects/<project>/<session>/
 | `hooks/swarm.mjs` | The rule and the check. |
 | `skills/swarm/SKILL.md` | What Claude reads before it uses a swarm. |
 | `skills/swarm/swarm-build.js` | The workflow that builds and fixes. |
-| `skills/swarm/width.mjs` | The width of a finished run. |
-| `agents/` | The two small agent types of the build script. |
-| `tests/` | Tests of the hook, the build script, the width and the agent files. The build script runs with stand-in agents, so they cost no tokens. |
+| `skills/swarm/read-build.js` | The workflow that has a build read by agents that had no part in it. |
+| `skills/swarm/width.mjs` | The width of a finished run, and who worked alone. |
+| `agents/` | The two small agent types of these two scripts. |
+| `tests/` | Tests of the hook, the two scripts, the width and the agent files. The scripts run with stand-in agents, so they cost no tokens. |
 
 To change it, clone the repository and start Claude Code with
 `claude --plugin-dir <folder>`. After an edit, run:

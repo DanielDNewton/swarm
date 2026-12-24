@@ -71,11 +71,11 @@ test('the width of a run', () => {
   const dir = mkdtempSync(join(tmpdir(), 'swarm-'))
   try {
     const file = join(dir, 'wf_1.json'), m = 60000
-    const agent = (start, minutes) => ({ type: 'workflow_agent', startedAt: 1 + start * m, durationMs: minutes * m })
-    // One alone for 2 minutes, then three at once for 2 minutes; one agent never finished.
-    writeFileSync(file, JSON.stringify({ workflowName: 'w', workflowProgress: [agent(0, 2), agent(2, 2), agent(2, 2), agent(2, 2), { type: 'workflow_agent', startedAt: 1 }] }))
+    const agent = (start, minutes, label) => ({ type: 'workflow_agent', label, startedAt: 1 + start * m, durationMs: minutes * m })
+    // One alone for 2 minutes, then three at once for 2 minutes; one agent never finished. Who was alone for a minute or more is named.
+    writeFileSync(file, JSON.stringify({ workflowName: 'w', workflowProgress: [agent(0, 2, 'first'), agent(2, 2, 'a'), agent(2, 2, 'b'), agent(2, 2, 'c'), { type: 'workflow_agent', startedAt: 1 }] }))
     assert.equal(run('skills/swarm/width.mjs', [file]).stdout.trim(),
-      'w: 4 agents in 4 minutes, 2.0 at once on average, 3 at most, one alone for 50% of the time (1 more did not finish and are not counted, so these figures are too low)')
+      'w: 4 agents in 4 minutes, 2.0 at once on average, 3 at most, one alone for 50% of the time, longest alone: first (2.0 minutes) (1 more did not finish and are not counted, so these figures are too low)')
   } finally {
     rmSync(dir, { recursive: true })
   }

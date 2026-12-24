@@ -9,7 +9,7 @@ export const meta = {
     { title: 'Check', detail: 'three checkers for a finding on money, data safety or formats, none for the rest' },
     { title: 'Fix', detail: 'every fault goes to the owners of its files, all owners at once' },
     { title: 'Commit', detail: 'one agent commits; no builder touches git' },
-    { title: 'Test', detail: 'the check command, beside the review of the joins and again on the finished work' },
+    { title: 'Test', detail: 'the check command, beside the review of the joins, after a failure beside a later round, and on the finished work' },
   ],
 }
 // swarm: the contract agent cuts the step by file, so a piece waits for another only where the contract cannot stand in for it
@@ -36,21 +36,27 @@ export const meta = {
 //   tests        optional: the test files and folders, in the same form
 //   check        optional: the command that shows whether the finished work holds (type check, lint and the tests that cover the
 //                change), and how to choose those tests. Write {folder} where the command takes the folder: it then runs in a work
-//                tree of its own, once beside the review of the joins and again on the finished work, at most CHECKS times.
-//                Without {folder} it runs only at the end. Not the place for a whole suite
-//   piece_check  optional: the command with which one builder or fixer checks its own files alone against the last commit, and how
-//                many of these may run at once
+//                tree of its own, first beside the review of the joins, after a failure again beside a later round, and then on
+//                the finished work, at most CHECKS times. Without {folder} it runs only at the end. Not the place for a whole
+//                suite. It has to print each result as soon as it has it and to give each test a time limit: one test that hung
+//                once hid the results of seventeen others for a quarter of an hour
+//   piece_check  optional: a command that checks the syntax or the types of a builder's own files alone, in seconds. Never tests:
+//                all builders run it on this computer at the same moment, and a limit in words holds nobody, because they do not
+//                know of each other. A run in which "at most 4" stood there had 21 test runs at once and jammed Windows for an hour
 //   critical     optional: true puts the whole step on the critical-path rules; use it only when every file is on such a path
 //   findings     optional: skip the build and fix these (for example the failures of the test phase); each is
 //                { severity, file, also_files, problem, evidence, fix, critical }. They count as confirmed: no checkers look at them
 // A run that stops, at a usage limit too, goes on with the same call and resumeFromRunId: finished agents answer from the record.
 const A = typeof args === 'string' ? JSON.parse(args) : args
 for (const k of ['id', 'folder', 'branch', 'base', 'model', 'light_model', ...(A && A.findings ? [] : ['plan'])]) if (!A || !A[k]) throw new Error(`swarm-build: the argument "${k}" is missing`)
+// A path or a word that names tests, but not the words that rule them out.
+if (/\btests?\b|\bspecs?\b|pytest|unittest|vitest|\bjest\b|\bmocha\b/i.test(String(A.piece_check || '').replace(/\b(no|not|never|without)( (a|any|the|run|runs|running))* tests?\b/gi, ''))) throw new Error('swarm-build: `piece_check` names tests. Every builder would run them on this computer at the same moment. It may only check the syntax or the types of single files. Give the tests in `check`, which one agent runs in one place')
 if ((A.generated || []).length && !A.generate) throw new Error('swarm-build: `generated` is given without `generate`, so nobody would write those files')
 const HIGH = { model: A.model, effort: 'high' }
 const MEDIUM = { model: A.model, effort: 'medium' }
 const LIGHT = { model: A.light_model, effort: 'low' }
 const ROUNDS = 3 // rounds of joined fixes; what is left after them stays open
+const MORE = 2 // rounds on top of them, only for what the record writers or a check beside the work still ask
 const CHECKS = 3 // runs of the check on the finished work
 const JOIN_FROM = 8 // from so many findings on, one agent looks for those that are the same fault
 
@@ -59,9 +65,11 @@ const JOIN_FROM = 8 // from so many findings on, one agent looks for those that 
 // `rule_files` names those. A session that does not know the types uses the usual one.
 const TYPES = { reader: 'swarm:reader', writer: 'swarm:writer' }
 let small = (A.rule_files || []).length > 0, misses = 0, stopped = ''
-// Every agent has a shell. One of them once ended all Node programs on the computer, to stop a script of its own.
+// Every agent has a shell, and the computer is somebody's. One agent once ended all Node programs on it, to stop a script of its own.
+// And builders that each ran their own tests once jammed the Windows service that every program start needs, and the desktop with it.
 const SHELL = `
 
+This computer is somebody's workplace, and many agents share it at this moment. Beside a command that your task names, run no tests, builds, servers or package managers on it: not a single test, not in a copy of the folder, not in a loop. When reading does not settle a question, try one small thing, one program at a time, and leave nothing running.
 To stop something that you started, end that one process by its number. Never end processes by their name (taskkill /IM, Stop-Process -Name, pkill, killall): the work of other agents and people runs on this computer, and such a command ends it too.`
 const once = async (prompt, { as, ruled, ...opts }) => {
   if (stopped) return null
@@ -169,11 +177,11 @@ const COMMITTED = obj({ branch: S, head: S, left: LIST, changed: LIST, generated
 let from = A.base, head = A.base
 // In the joined rounds the corrections of the round before are in the folder and not committed yet. `latest` holds the last id of each such file.
 const latest = new Map()
-const COMMON = joined => `
+const COMMON = (joined, at = head) => `
 Repo: ${A.repo || 'see its CLAUDE.md'}. ${A.plan ? `The step's plan: ${A.plan}.` : 'There is no plan: the findings say what to correct.'} The step's one folder: ${ROOT} (branch ${A.branch}).
 
 Rules of this run:
-- Many agents work in this folder at this moment. Change only the files that are named as yours. ${joined ? `Read files in the folder: it holds the corrections of earlier rounds, which are not committed yet. A file that somebody corrects at this moment can be half written: when something in it looks unfinished, compare it with git -C ${ROOT} show ${head}:<path>.` : `A file that is not yours may be half written: to know what it gives you, read it as it was committed last, with git -C ${ROOT} show ${head}:<path>.`}
+- Many agents work in this folder at this moment. Change only the files that are named as yours. ${joined ? `Read files in the folder: it holds the corrections of earlier rounds, which are not committed yet. A file that somebody corrects at this moment can be half written: when something in it looks unfinished, compare it with git -C ${ROOT} show ${at}:<path>.` : `A file that is not yours may be half written: to know what it gives you, read it as it was committed last, with git -C ${ROOT} show ${at}:<path>.`}
 - Use git only to read (show, diff, grep, log, with git --no-optional-locks). Never add, commit, checkout, switch, stash, reset, restore, merge, clean or push. One other agent commits.
 ${(A.records || []).length ? `- Nobody changes these files during the run: ${A.records.join(', ')}. They hold what the step as a whole adds up to, and another agent writes them. Report in "outside" what they must say about your change (the whole entry, with the id that your code cites), once.
 ` : ''}${(A.generated || []).length ? `- A command writes these files, so nobody changes them and nobody reports that they are out of date: ${A.generated.join(', ')}.
@@ -194,7 +202,8 @@ In this job every file is yours and you do commit, once, at the end.
 4. Cut the rest into pieces, one builder each. Up to about 20 builders can run at once: give all of them work from the first minute, but cut no piece so small that reading for it is more work than writing it.
    - Every file that is still to change belongs to exactly one piece.${(A.records || []).length ? ' What the plan and your own edits require in the record files (above) goes into one piece that names those files, with the full entries in work: it gets no builder, and the writer of the records puts them in.' : ''}${(A.generated || []).length ? ' Generated files get no piece.' : ''} A piece is normally one file, or two or three that only make sense together. Cut by file, not by plan task: one plan task normally gives several pieces.
    - Where new work for several pieces would land in one large file, put it in new files, unless the plan says otherwise.
-   - Tests are pieces of their own. They are written from the contract at the same time as the code. An older test that the step makes wrong belongs to a piece too.
+   - No piece holds up the others: the joins are read only when the last piece is in. A new file that would get longer than about 700 lines becomes two or more files, each a piece of its own, unless the plan names it as one file or it has to be one file to run.
+   - Tests are pieces of their own. They are written from the contract at the same time as the code. An older test that the step makes wrong belongs to a piece too.${A.check ? ` This check will run them: ${A.check.split('{folder}').join('<a work tree of the step>')}\n     Read how it runs a test (the machine, the user, the programs that are there, the time limits), and tell the writers of the tests in work what they must know of it, so that no test refuses to run there or waits for something that never comes.` : ''}
    - needs is empty. Name another piece there only when its finished body, and not its contract, is required to write this one.
    - work tells the builder everything: the section of the plan, the names, the behaviour, the edge cases, what its tests must assert, and which contract files to read. The builder reads that and not the whole plan.
    - critical is true for money, data safety, anything that deletes or migrates data, and protocol or file formats, and for what the project's rules name as critical.
@@ -266,10 +275,10 @@ Return one verdict for every id: real, reason (at most 50 words, with what you r
 
 const CLAIMS = `${ROOT}-claims/${A.base.slice(0, 8)}`
 const fixPrompt = (items, g, r, me) => `You correct ${r.records ? 'the record files' : 'faults in ' + r.what} of step ${A.id}.${items.some(it => it.critical) ? ' Some of it is on a CRITICAL path (money, data safety or formats). Be exact.' : ''}
-${COMMON(r.claims || r.records)}
+${COMMON(r.claims || r.records, r.at)}
 Your files: ${g.files.join(', ')}
 ${r.claims ? `In the hands of others at this moment, and never yours: ${r.held(g).join(', ') || 'nothing'}. They can be half written: read each as it was before this round, with git -C ${ROOT} show ${head}:<path>${r.held(g).some(f => latest.has(key(f))) ? `, but these with git -C ${ROOT} show <id>: ${r.held(g).filter(f => latest.has(key(f))).map(f => `${f} ${latest.get(key(f))}`).join(', ')}` : ''}. All other files of the code stand still.
-A file that is neither yours nor theirs you may take when your correction is wrong or incomplete without it: the test of your code, a caller, a new file. Claim it first, with N for its path with _ in place of every /: mkdir -p ${CLAIMS}/${r.tag} && mkdir ${CLAIMS}/${r.tag}/N && echo "${me}" > ${CLAIMS}/${r.tag}/N/by. When that succeeds, the file is yours for this round. When it says that the folder exists, read ${CLAIMS}/${r.tag}/N/by: with "${me}" in it the file is yours already, because an earlier agent on your job took it, so go on from what is there; otherwise another fixer has it: leave it alone and report the change in outside.` : 'They are yours alone. Beside them you may only create a new file that your correction needs.'}
+A file that is neither yours nor theirs you may take when your correction is wrong or incomplete without it: the test of your code, a caller, a new file. Claim it first, with N for its path with _ in place of every /: mkdir -p ${CLAIMS}/${r.tag} && mkdir ${CLAIMS}/${r.tag}/N && echo "${me}" > ${CLAIMS}/${r.tag}/N/by. When that succeeds, the file is yours for this round. When it says that the folder exists, read ${CLAIMS}/${r.tag}/N/by: with "${me}" in it the file is yours already, because an earlier agent on your job took it, so go on from what is there; otherwise another fixer has it: leave it alone and report the change in outside.` : r.records ? `They are yours alone. You may create a new file only where the record files are: ${A.records.join(', ')}.` : 'They are yours alone. Beside them you may only create a new file that your correction needs.'}
 1. Before you change a file, run git -C ${ROOT} hash-object -w <file> and note the id it prints (before). Run it again when you are done with the file (after). This is the one git command that writes which you may use; the reviewer reads your change from the two ids. For a file that did not exist, before is "none". When git diff shows an unfinished change of these same faults in a file, an earlier fixer stopped there: go on from it, and take as before the version of the last commit (git -C ${ROOT} rev-parse HEAD:<path>).
 2. For each fault, first check it yourself in the code and find its cause. Nobody checked it before you${items.some(it => it.critical && !it.sure) ? ', except where checkers are named' : ''}.
    - It is wrong, or a decision or the plan says otherwise: change nothing and say why (rejected).
@@ -283,11 +292,11 @@ ${items.map(it => `${show(it)}${it.votes === undefined ? '' : `\n  checkers: ${i
 Return for every id its outcome (fixed, nothing, elsewhere, rejected or not-done) and a note of at most 40 words; files (each file you changed, with before and after); and ${OUTSIDE}`
 
 const fixReviewPrompt = (items, changed, passed, r) => `You review corrections in ${r.what} of step ${A.id}: only the corrections.
-${COMMON(r.claims || r.records)}
+${COMMON(r.claims || r.records, r.at)}
 You change nothing. What was changed:
 ${changed.map(x => `- ${path(x.file)}: ${x.before === 'none' ? `new file, git -C ${ROOT} show ${x.after}` : `git -C ${ROOT} diff ${x.before} ${x.after}`}`).join('\n') || '- nothing: every fault was rejected or passed on'}
 The faults, and what the owner of each part says:${items.length ? '' : ' none, so read only what was changed'}
-${items.map(it => `- ${it.id} ${it.files.join(', ')}: ${it.keep.problem}${it.sources.filter(x => x !== it.keep).map(x => `\n  also reported as (${filesOf(x).join(', ')}): ${x.problem}`).join('')}${it.shared ? `\n  what its files must share: ${it.shared}` : ''}${it.without.length ? `\n  left out as needing no change: ${it.without.map(w => `${path(w.file)} (${w.reason})`).join('; ')}` : ''}${[...it.parts].map(([g, x]) => `\n  owner of ${g.files.filter(f => it.files.some(h => key(h) === key(f))).join(', ')}: ${x.outcome}, ${x.note}`).join('')}`).join('\n')}
+${items.map(it => `- ${it.id} ${it.files.join(', ')}: ${it.keep.problem}${it.sources.filter(x => x !== it.keep).map(x => `\n  also reported as (${filesOf(x).join(', ')}): ${x.problem}`).join('')}${it.shared ? `\n  what its files must share: ${it.shared}` : ''}${it.without.length ? `\n  left out as needing no change: ${it.without.map(w => `${path(w.file)} (${w.reason})`).join('; ')}` : ''}${[...it.parts].filter(([, x]) => x).map(([g, x]) => `\n  owner of ${g.files.filter(f => it.files.some(h => key(h) === key(f))).join(', ')}: ${x.outcome}, ${x.note}`).join('')}`).join('\n')}
 ${passed.length ? `The fixers passed these on to the files' next owner. They are known, so do not report them again:${passed.map(f => `\n- ${path(f.file)}: ${f.problem.slice(0, 160)}`).join('')}\n` : ''}Look at each fault as a whole: is it gone in all its files, with everything that was reported of it, and do the parts of its owners fit together in names, signatures, words and order? Is a rejection wrong, or did one owner reject what another one corrected? Did a change add a new fault or weaken a test? Report only that, at most ${Math.max(8, items.length + 4)} findings, with evidence. Every fault above that is not gone is in the list. An empty list is a good answer. Return findings, count (how many findings the list holds) and covered.`
 
 const seamPrompt = (area, C, known) => `You review one side of step ${A.id} as a whole, after its pieces were built by separate builders at the same time.
@@ -297,26 +306,28 @@ Your side: ${area.look}
 Each piece had its own review, so report only what shows when the pieces are read together.${A.decisions ? ` Decisions in ${A.decisions} came after the builders started and are given to the owners of the files anyway, so do not report that they are not carried out.` : ''}${(A.records || []).length ? ' The record files are being written at this moment from the requests of the builders, so do not report that they lack an entry that is known already.' : ''} Known already: ${known.length ? known.map(k => `\n- ${k}`).join('') : 'nothing'}
 Report at most 12 findings, the most important first, each with file, line, problem, evidence and fix; put in also_files every other file the fix must change. Nothing you did not check in the code: no second reader sorts out a false finding. An empty list is a good answer. Return findings, count (how many findings the list holds) and covered.`
 
-const commitPrompt = (what, last) => `Commit the work in ${ROOT}. Change no file by hand. No other agent writes in the folder now.
+// Between two rounds the record writer may be at work, so its files stay out of that commit.
+const SPARED = (A.records || []).map(path).filter(f => !/^([a-z]:|\/|\.\.)/i.test(f)).map(f => ` ':(exclude,icase)${f}'`).join('')
+const commitPrompt = (what, last, between) => `Commit the work in ${ROOT}. Change no file by hand. ${between && SPARED ? 'Another agent may write the record files at this moment, so the commands below leave them out. When git says that one of these paths is ignored, that is no fault: go on with the commit. Nobody changes any other file now.' : 'No other agent writes in the folder now.'}
 1. git -C ${ROOT} symbolic-ref --short HEAD must print ${A.branch}. If it does not, stop: return that branch, the head, and a note.
-2. ${last && A.generate ? `Write the generated files with this command, in ${ROOT}: ${A.generate}\n   When it fails, answer generated false, with its last lines in note, and go on.\n3. ` : ''}git -C ${ROOT} add -A, then git -C ${ROOT} commit -m "step ${A.id}: ${what}", with no trailer. When there is nothing to commit, go on. Do not push.
-${last && A.generate ? 4 : 3}. Return branch, head (git -C ${ROOT} rev-parse HEAD), left (each line of git -C ${ROOT} status --porcelain --untracked-files=all), changed (each line of git -C ${ROOT} diff --name-only ${from} HEAD), generated (${last && A.generate ? 'true only when the command of step 2 ended without an error' : 'true'}) and note (anything that did not go as written here, or an empty text).`
+2. ${last && A.generate ? `Write the generated files with this command, in ${ROOT}: ${A.generate}\n   When it fails, answer generated false, with its last lines in note, and go on.\n3. ` : ''}git -C ${ROOT} add -A${between && SPARED ? ` -- .${SPARED}` : ''}, then git -C ${ROOT} commit -m "step ${A.id}: ${what}", with no trailer. When there is nothing to commit, go on. Do not push.
+${last && A.generate ? 4 : 3}. Return branch, head (git -C ${ROOT} rev-parse HEAD), left (each line of git -C ${ROOT} status --porcelain --untracked-files=all${between && SPARED ? ` -- .${SPARED}` : ''}), changed (each line of git -C ${ROOT} diff --name-only ${from} HEAD), generated (${last && A.generate ? 'true only when the command of step 2 ended without an error' : 'true'}) and note (anything that did not go as written here, or an empty text).`
 
 // With {folder} in it the check runs in a work tree of its own, so nobody has to stop writing for it.
 const APART = Boolean(A.check) && A.check.includes('{folder}')
 const PLACE = APART ? `${ROOT}-check` : ROOT
-const testPrompt = (n, prev, early) => `You run the check of step ${A.id}, run ${n}${early ? ', early: the pieces are built, the joins between them are being reviewed, and the record files are not written yet' : ' on the finished work'}.
+const testPrompt = (n, prev, early) => `You run the check of step ${A.id}, run ${n}${!early ? ' on the finished work' : round ? `, beside the work: what ${round} rounds corrected is in it, others correct more at this moment, and the record files are not up to date` : ', early: the pieces are built, the joins between them are being reviewed, and the record files are not written yet'}.
 Repo: ${A.repo || 'see its CLAUDE.md'}. The commit to check: ${head}. What this run changed: git -C ${ROOT} diff --name-only ${A.base} ${head}.
 ${APART ? `The check has a work tree of its own, ${PLACE}. Others write in ${ROOT} at this moment, so open no file and run nothing there, and use only its git history. If ${PLACE} does not exist, make it: git -C ${ROOT} worktree add --detach ${PLACE} ${head}. If it exists and git -C ${PLACE} symbolic-ref -q HEAD prints a branch, somebody else uses it: stop and answer ran false. Otherwise an earlier run of this check made it: git -C ${PLACE} checkout --detach --force ${head}. This is the one use of git that writes which you have.` : `Folder: ${ROOT} (branch ${A.branch}). No other agent writes in it now.`}
 ${A.rules ? `\nRules of the project that bear on this step:\n${A.rules}\n` : ''}
 The check, and how to choose what it covers:
 ${APART ? A.check.split('{folder}').join(PLACE) : A.check}
 
-1. You change no file, and you run nothing but this check and what reads its output. Where the check takes test files, name every test file that this run changed and every test file that covers a file it changed (search the tests for the changed modules' names).${prev ? ` This is a later run, so name only the test files that failed in the run before, and those that cover what was changed since then: git -C ${ROOT} diff --name-only ${prev.head} ${head}. What passed before and was not touched is not run again. It failed in: ${failed.length ? failed.map(f => `${filesOf(f).join(', ')} (${String(f.evidence).slice(0, 160)})`).join('; ') : 'nothing'}. When you cannot name every test that failed before, run the whole selection again. The run before ended with:\n${prev.output.slice(-1500)}\n${prev.left_out.length ? `It left these out. Run now each one that it left out as "not written yet": ${prev.left_out.join('; ')}\n` : ''}` : ''}
+1. You change no file, and you run nothing but this check and what reads its output. Where the check takes test files, name every test file that this run changed and every test file that covers a file it changed (search the tests for the changed modules' names).${prev ? ` This is a later run, so name only the test files that failed in the run before, and those that cover what was changed since then: git -C ${ROOT} diff --name-only ${prev.head} ${head}. What passed before and was not touched is not run again. Everything that has no result yet is run too: what the run before never reached, because it was cut off or because an earlier part failed (a type check before the tests). It failed in: ${failed.length ? failed.map(f => `${filesOf(f).join(', ')} (${String(f.evidence).slice(0, 160)})`).join('; ') : 'nothing'}. When you cannot name every test that failed before, run the whole selection again. The run before ended with:\n${prev.output.slice(-1500)}\n${prev.left_out.length ? `It left these out. Run now each one that it left out as "not written yet" or without a result: ${prev.left_out.join('; ')}\n` : ''}` : ''}
    Leave out a test that measures time or load, or that is known to run for minutes (search the chosen files for long durations and waits): the whole suite runs it after this. Name each in left_out with the reason. The one exception is such a test that the run itself changed.
-2. Give each run a name or log of its own when the command takes one, so that you never read the output of an older run. Start it once, in the foreground, with the longest timeout the tool allows. If it goes to the background all the same, wait for that same run with one foreground command that ends when its output shows the end, and repeat that as often as it takes. A command in the background is stopped when you give your answer, so never answer while the check still runs, and never start a second one beside it.
-3. ran is true only when the check itself ran to its end on this commit. A machine that did not answer, a lost connection or a command that did not start is ran false; try that once more first. passed is true only when every part of it passed. A failure that the text of the check above expects and calls no finding does not count against that: name each one in left_out, with the words of the text that expect it.${early ? ' The same holds in this early run for a failure that only says that a document, a register, a count or a generated file lacks something: name it in left_out as "not written yet".' : ''} output holds the last lines as they were printed, with the totals and exit codes.
-4. For the failures, return findings. Read the failing code and test in ${PLACE} far enough to name the file that owns the fault: one finding for each cause, not for each failing line, with the other files that must change in also_files (paths as in the repo). evidence quotes the failure as it was printed, because the fixer cannot run the check. When a test is wrong because the behaviour changed on purpose, the test file owns the fault. Never propose to weaken or skip a test, or to silence the type check. severity is high when something does not build or run, otherwise medium. No failure is left out: when there are very many, put those of one file in one finding.
+2. Give each run a name or log of its own when the command takes one, so that you never read the output of an older run. Start it once, in the foreground, with the longest timeout the tool allows. If it goes to the background all the same, wait for that same run with one foreground command that ends when its output shows the end, and repeat that as often as it takes. A command in the background is stopped when you give your answer, so never answer while the check still runs, and never start a second one beside it. When it shows nothing new for ten minutes, look at what is still at work (on Windows with ps in Git Bash, and not with Get-CimInstance, tasklist or wmic, which can take minutes). A part that waits for something that never comes hangs: note what it waits for while it still hangs (its last lines, and on a build machine its processes), and then end only that part, each of its processes by its number. The check then gives the results of the other parts and ends by itself. End the rest of your run only when it still does not end.
+3. ran is true only when the check itself ran to its end on this commit, also when you ended a part that hung and the check then ended by itself. A machine that did not answer or a command that did not start is ran false; try that once more first. After a lost connection or a time limit your run can still be at work on the build machine: look there before you start anything. When it is at work, wait for it and read its result there, or do as in point 2 when a part of it hangs. Leave nothing of your run behind: it can hold the folder, and the next check would wait for it. When nothing hung and only the time was too short, start the check once more for the parts that have no result; both runs together are then the check. A check that was cut off all the same is ran false, but what it showed is not lost: read which parts ended and how (what it printed, its logs and result files) and which one was still at work, and return findings for what failed and for what hangs (point 4). In every run, name in left_out each part that has no result, also one that never started because a part before it failed. passed is true only when every part of it passed. A failure that the text of the check above expects and calls no finding does not count against that: name each one in left_out, with the words of the text that expect it.${early ? ' The same holds in this early run for a failure that only says that a document, a register, a count or a generated file lacks something: name it in left_out as "not written yet".' : ''} output holds the last lines as they were printed, with the totals and exit codes.
+4. For the failures, return findings. Read the failing code and test in ${PLACE} far enough to name the file that owns the fault: one finding for each cause, not for each failing line, with the other files that must change in also_files (paths as in the repo). evidence quotes the failure as it was printed, because the fixer cannot run the check. When a test is wrong because the behaviour changed on purpose, the test file owns the fault. Never propose to weaken or skip a test, or to silence the type check. For a part that hangs, find what it waits for. severity is high when something does not build, run or end, otherwise medium. No failure is left out: when there are very many, put those of one file in one finding.
 Return ran, passed, command (as you ran it), output, left_out and findings.`
 
 // ---- what the run keeps
@@ -342,6 +353,9 @@ async function votes(faults, r) {
 async function fixRound(lists, r) {
   const faults = [...new Set(lists.flatMap(g => g.faults))]
   faults.forEach((it, i) => { it.id = `${r.tag}.${i + 1}`; it.parts = new Map() })
+  // The parts of a fault stand in the order of its owners and not in the order in which they get done, so that a resumed run asks the same.
+  for (const g of lists) for (const it of g.faults) it.parts.set(g, null)
+  const answered = it => [...it.parts].filter(([, p]) => p)
   const name = i => lists.length === 1 && !r.numbered ? r.tag : `${r.tag}.${i + 1}`
   const has = (g, f) => g.files.some(x => key(x) === key(f))
   r.held = g => lists.filter(x => x !== g).flatMap(x => x.files)
@@ -356,7 +370,7 @@ async function fixRound(lists, r) {
     for (const it of items) it.parts.set(g, (fx && fx.results.find(x => x.id === it.id)) || { outcome: 'not-done', note: fx ? 'the fixer gave no answer for it' : 'the fixer stopped' })
     // Beside its own files a fixer may have new ones, and in a joined round what nobody held. Anything else was not its to change.
     for (const x of fx ? fx.files : []) {
-      if (!has(g, x.file) && (r.claims ? isRecord(x.file) || isGenerated(x.file) || r.held(g).some(f => key(f) === key(x.file)) : x.before !== 'none')) unreviewed.push(`${path(x.file)}, which fix ${name(i)} changed although it was not its file`)
+      if (!has(g, x.file) && (r.claims ? isRecord(x.file) || isGenerated(x.file) || r.held(g).some(f => key(f) === key(x.file)) : x.before !== 'none' || (r.records && !isRecord(x.file)))) unreviewed.push(`${path(x.file)}, which fix ${name(i)} changed although it was not its file`)
       else own([x.file])
     }
     return fx
@@ -373,16 +387,18 @@ async function fixRound(lists, r) {
     const items = led.filter(it => !it.refuted), names = (list, f) => list.some(it => !it.refuted && it.files.some(x => key(x) === key(f)))
     // What a fixer changed in a file that no fault names (a test, a caller) goes to the reviewer at its home.
     const changed = owners.flatMap((k, n) => (answers[n] ? answers[n].files : []).filter(x => names(items, x.file) || (guests.includes(k) && !names(faults, x.file))))
-    if (!changed.length && items.every(it => [...it.parts.values()].every(p => p.outcome === 'not-done'))) return []
+    if (!changed.length && items.every(it => answered(it).every(([, p]) => p.outcome === 'not-done'))) return []
     return review(fixReviewPrompt(items, changed, answers.filter(Boolean).flatMap(a => a.outside), r), { label: `review fix ${name(i)}` }, `the corrections ${name(i)}`)
   }))
   const next = reviews.flatMap(x => x || [])
+  // A fixer that stopped may have left half a correction in the folder.
+  if (r.claims) torn = (await Promise.all(fixes)).some((fx, i) => !fx && lists[i].faults.some(it => !it.refuted))
   // A change that a fixer requires is work and not a suspicion.
   for (const fx of await Promise.all(fixes)) if (fx) fx.files.forEach(x => latest.set(key(x.file), x.after))
   const asked = new Map((await Promise.all(fixes)).map((fx, i) => [lists[i], sure(fx ? fx.outside : [])]))
   asked.forEach(list => next.push(...list))
   for (const it of faults) {
-    const parts = [...it.parts.entries()], some = o => parts.some(([, p]) => p.outcome === o)
+    const parts = answered(it), some = o => parts.some(([, p]) => p.outcome === o)
     if (it.refuted) { dropped.push({ file: it.file, problem: it.keep.problem, also_reported: it.sources.filter(x => x !== it.keep).map(x => x.problem), votes: it.votes, notes: it.notes }); continue }
     // "Elsewhere" closes a fault only when the change that it needs was handed on under its name.
     const passed = parts.some(([g, p]) => p.outcome === 'elsewhere' && asked.get(g).some(f => f.for === it.id))
@@ -426,12 +442,12 @@ let writer = null, batches = 0
 const beside = []
 const writeRecords = () => {
   if (!ledger.length) return
-  const batch = ledger.splice(0), n = ++batches
+  const batch = ledger.splice(0), n = ++batches, at = head
   writer = (writer || Promise.resolve()).then(async () => {
     if (stopped) { open.push(...batch); return }
     const files = unique(batch.flatMap(filesOf))
     log(`step ${A.id}: ${batch.length} requests for ${files.length} record files, written beside the other work`)
-    const next = await fixRound([{ files, faults: batch.map(f => fault([f])) }], { tag: `records${n}`, what: 'the record files', records: true })
+    const next = await fixRound([{ files, faults: batch.map(f => fault([f])) }], { tag: `records${n}`, what: 'the record files', records: true, at })
     // What is left of this batch goes to the next writer, twice at most.
     const tries = Math.max(...batch.map(f => f.tries || 0)) + 1, more = next.map(f => ({ ...f, sure: true, tries }))
     ;(tries > 2 ? open : beside).push(...more)
@@ -440,15 +456,15 @@ const writeRecords = () => {
 
 // ---- commit and check
 let stale = false, trouble = ''
-const commit = async (what, label, last) => {
-  const c = await ask(commitPrompt(what, last), { ...LIGHT, as: 'writer', label, phase: 'Commit', schema: COMMITTED })
+const commit = async (what, label, last, between) => {
+  const c = await ask(commitPrompt(what, last, between), { ...LIGHT, as: 'writer', label, phase: 'Commit', schema: COMMITTED })
   committed = Boolean(c && c.head && c.branch === A.branch && !c.left.length)
   trouble = !c || committed ? '' : `${c.branch !== A.branch ? `the folder is on ${c.branch}. ` : ''}${c.left.length ? `${c.left.length} files were left. ` : ''}${c.note}`.trim()
   if (!c || c.branch !== A.branch || !c.head) { log(`step ${A.id}: ${label} did not succeed${c ? `: ${c.note}` : ''}`); return }
   if (c.note) log(`step ${A.id}: ${label}: ${c.note.slice(0, 300)}`)
   stale = Boolean(last && A.generate && !c.generated)
   head = c.head
-  latest.clear()
+  if (committed) latest.clear()
   left.splice(0, left.length, ...c.left)
   strays.splice(0, strays.length, ...c.changed.filter(f => f && !owned.has(key(f)) && !isGenerated(f)))
 }
@@ -456,48 +472,73 @@ const checks = []
 let failed = []
 let checked = A.check ? 'not run' : 'not asked for', runs = 0
 const check = async early => {
-  const n = ++runs, at = head, prev = checks[checks.length - 1]
+  const n = ++runs, at = head, prev = checks.filter(c => c.ran || c.failures || c.left_out.length).pop(), name = early ? `the check beside the work (run ${n})` : `the check (run ${n})`
   const t = await ask(testPrompt(n, prev, early), { ...MEDIUM, as: 'reader', label: `test ${A.id} ${n}`, phase: 'Test', schema: CHECKED })
-  if (!t || !t.ran) { log(`step ${A.id}: ${early ? 'the early check' : 'the check'} did not run${t ? `: ${t.output.slice(-300)}` : ''}`); return null }
+  if (t) checks.push({ head: at, early: Boolean(early), ran: t.ran, passed: t.ran && t.passed && !t.findings.length, command: t.command, output: t.output, left_out: t.left_out, failures: t.findings.length })
+  // A check that was cut off answers for the parts that ended and for the one that did not, and names those without a result.
+  if (!t || (!t.ran && !t.findings.length && !t.left_out.length)) { log(`step ${A.id}: ${name} did not run${t ? `: ${t.output.slice(0, 300)}` : ''}`); return null }
   failed = t.findings
-  checks.push({ head: at, early: Boolean(early), passed: t.passed, command: t.command, output: t.output, left_out: t.left_out, failures: t.findings.length })
-  log(`step ${A.id}: ${early ? 'early check' : 'check'} ${n} ${t.passed && !t.findings.length ? 'passed' : `failed, ${t.findings.length} causes`}`)
+  log(`step ${A.id}: ${name} ${!t.ran ? 'was cut off' : checks[checks.length - 1].passed ? 'passed' : 'failed'}${t.findings.length ? `, ${t.findings.length} causes` : ''}`)
   return t
 }
 
 // ---- the rounds
-let round = 0, early = null
+// `early` is the check that runs beside the work. After one that did not pass, its causes are corrected first: `due` is the number of
+// rounds after which it runs again, and while one runs no other starts. Findings that are given come from such a check. `torn` says that
+// a fixer of the last round stopped: what it left is not committed before its successor has finished it and a reviewer has read all of it.
+let round = 0, early = null, due = A.findings ? 1 : Infinity, torn = false
 let decided = !A.decisions
-const joinedRound = async last => {
-  const tag = `j${++round}`, found = incoming.splice(0), all = await join(found, tag)
-  // A fault only in tests waits one round when code changes in this one, so that a test is corrected once, against code that stands.
-  const wait = round < last && all.some(it => !it.files.every(isTest)) ? all.filter(it => it.files.every(isTest) && !it.waited) : []
+const checkBeside = () => { early = check(true); due = Infinity }
+// Nobody changes the code while the findings of a round are joined. So what the rounds before corrected is committed then, and the
+// check runs on that beside the round. What it finds needs a round after this one. So the last check, for which everybody waits, finds less.
+const checkAgain = async most => {
+  if (!APART || torn || round < due || round + 2 > most) return
+  await commit(`corrections of round ${round}`, `commit ${A.id} round ${round}`, false, true)
+  // A commit that was checked already would fail in the same way.
+  if (committed && !stopped && !checks.some(c => c.head === head && (c.ran || c.failures))) checkBeside()
+}
+const joinedRound = async (last, most) => {
+  const found = incoming.splice(0), tag = `j${round + 1}`, [all] = await Promise.all([join(found, tag), checkAgain(most)])
+  round++
+  // A fault only in tests waits one round when code changes in this one, so that a test is corrected once, against code that stands. Not
+  // in the round before a check, which would only fail on it again.
+  const wait = round < last && !(APART && round >= due) && all.some(it => !it.files.every(isTest)) ? all.filter(it => it.files.every(isTest) && !it.waited) : []
   incoming.push(...wait.map(it => back(it, { waited: true })))
   const faults = all.filter(it => !wait.includes(it)), lists = deal(faults)
   if (!lists.length) return
   log(`step ${A.id}: round ${round}, ${found.length} findings are ${all.length} faults, for ${lists.length} owners at once (the longest list has ${Math.max(...lists.map(g => g.faults.length))})${wait.length ? `; ${wait.length} in tests wait for the code` : ''}`)
   incoming.push(...code(await fixRound(lists, { tag, what: 'the joined step', numbered: true, claims: true })))
 }
-const takeEarly = async () => { const t = await early; early = null; incoming.push(...code(sure(t ? t.findings : []))) }
+const takeEarly = async () => {
+  const t = await early, causes = code(sure(t ? t.findings : []))
+  early = null
+  if (!t || !checks[checks.length - 1].passed) due = round + 1
+  incoming.push(...causes)
+  return causes.length
+}
 const work = async () => {
   phase('Fix')
-  const first = round
+  const first = round, most = first + ROUNDS + MORE
   let last = first + ROUNDS
   // serial: a round holds what the round before it left or asked for, in files that it had
   while (!stopped) {
     writeRecords()
-    // What the early check found goes into the second round, or into the first one when there is nothing else.
-    if (early && (round > first || !incoming.length)) { await takeEarly(); writeRecords() }
-    if ((incoming.length || !decided) && round < last) { await joinedRound(last); continue }
+    // What the check beside the work found goes into the round after the one that it ran beside, or into the next one when there is
+    // nothing else. It gets a round also when the three are used up, and one more for what that round leaves: otherwise the last check
+    // finds it again, and it stands open although it was corrected then.
+    if (early && (round > first || !incoming.length)) {
+      if (await takeEarly()) last = Math.min(Math.max(last, round + 2), most)
+      writeRecords()
+    }
+    if ((incoming.length || !decided) && round < last) { await joinedRound(last, most); continue }
     if (incoming.length || !writer) break
-    // Nothing else is left: what the record writers ask of the code, or left, gets one more round.
+    // Nothing else is left: what the record writers ask of the code, or left, gets a round in the same way.
     await writer
     writer = null
     incoming.push(...code(beside.splice(0)))
-    if (incoming.length) last = Math.min(Math.max(last, round + 1), first + ROUNDS + 2)
+    if (incoming.length) last = Math.min(Math.max(last, round + 2), most)
     else if (!ledger.length) break
   }
-  if (!decided && !stopped) unreviewed.push('the decisions that came during the run, after the last round')
   if (early) await takeEarly()
   if (writer) await writer
   writer = null
@@ -588,7 +629,7 @@ if (A.findings) {
     await commit('pieces', `commit ${A.id} pieces`)
     // The check of the pieces and the record files start beside the review of the joins.
     const requested = [...ledger]
-    if (APART && committed) early = check(true)
+    if (APART && committed) checkBeside()
     writeRecords()
     phase('Review')
     const chunk = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n))
@@ -620,10 +661,13 @@ for (let n = 1; A.check && complete && committed && !stopped; n++) {
   phase('Test')
   const t = await check(false)
   if (!t) { checked = 'not run'; break }
-  checked = t.passed && !t.findings.length ? 'passed' : 'failed'
+  checked = checks[checks.length - 1].passed ? 'passed' : t.ran || t.findings.length ? 'failed' : 'not run'
   if (checked === 'passed') break
-  if (n === CHECKS || !t.findings.length) { open.push(...t.findings); break }
+  if (n === CHECKS || (t.ran && !t.findings.length)) { open.push(...t.findings); break }
+  // Cut off before anything failed: nothing is to be corrected, and what has no result yet is run next.
+  if (!t.findings.length) continue
   incoming.push(...code(sure(t.findings)))
+  due = round + 1
   await work()
   rest()
   await commit(`fixes after check ${runs}`, `commit ${A.id} ${runs}`, true)
@@ -631,10 +675,12 @@ for (let n = 1; A.check && complete && committed && !stopped; n++) {
 
 // A decision can come after the last round. One more look keeps the run from calling itself clean without it.
 if (A.decisions && complete && committed && !stopped) {
-  const late = await join([], 'last')
+  // One that asks only for the record files waits in the ledger, for a writer that no longer comes.
+  const late = [...(await join([], 'last')).flatMap(it => it.sources), ...ledger.splice(0)]
   if (late.length) log(`step ${A.id}: ${late.length} decisions came too late for this run and stand in still_open`)
-  open.push(...late.flatMap(it => it.sources))
+  open.push(...late)
 }
+if (!decided && !stopped) unreviewed.push('the decisions that came during the run, after the last round')
 
 if (stale) unreviewed.push('the generated files: their command failed')
 const notBuilt = results.filter(r => !r.built).map(r => r.piece.id)
