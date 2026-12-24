@@ -97,11 +97,12 @@ the last check waiting, and one very long file kept the others waiting. Version 
 changes both. In a replay with the recorded answers and times, the change to the check
 alone brings that build from 92 to 80 minutes.
 
-A second real build had to be stopped. Its agents ran their own tests on the computer
-that we work on, up to 21 at once, and its desktop froze. Since version 0.3.0 the script
-does not allow that: its agents run no tests, and one agent runs your check command.
-The first real run after that corrected 58 faults with 66 agents in 45 minutes, and every
-test passed at its end.
+The first real run with version 0.3 corrected 58 faults with 66 agents in 45 minutes, and
+every test passed at its end.
+
+One agent runs your check command. You can also let each builder check its own files
+(`piece_check`). Keep that one light: in one of our builds up to 21 of them tested at
+once, and the desktop froze.
 
 **It uses your allowance faster,** because more agents run at once. Two large swarms at
 a time are the most that the rule allows on one computer: 32 agents that started

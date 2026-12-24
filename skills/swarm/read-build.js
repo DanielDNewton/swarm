@@ -46,7 +46,7 @@ const ask = async (prompt, opts) => {
 
 const COMMON = `${(A.rule_files || []).length ? `First read the project's rules, once and in full: ${A.rule_files.join(', ')}.\n\n` : ''}Repo: ${A.repo}
 The folder: ${A.folder}, at commit ${A.head}. It is a copy for this reading and nobody changes it. Its step began at commit ${A.base}. The plan: ${A.plan.join(', ')}.
-You only read. Run no program and no test of it, no Python and no PowerShell, not even one line and not in a copy: this computer is somebody's workplace, and starts of programs have jammed it. In the shell use only git, grep, sed, head, tail and cat. No contact with any server and no network. Never read or print a key file. What only a run could settle, you name in the finding.
+You only read: run no program and no test of it. In the shell use only git, grep, sed, head, tail and cat. No contact with any server and no network. Never read or print a key file. What only a run could settle, you name in the finding.
 Read what you need and no more: search first, read with an offset and a limit, cut long output.
 ${A.rules ? `\nRules of the project that bear on this work:\n${A.rules}\n` : ''}`
 

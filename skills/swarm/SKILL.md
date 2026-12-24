@@ -29,8 +29,6 @@ A task can be mixed: swarm the reading, and fix the few results the usual way. T
 
 Run at most two large swarms at a time on one computer, all sessions counted.
 
-What the agents start counts more than their number. No agent of a swarm runs tests, builds, servers or loops of programs on the computer that somebody works on, not even a single test. In one build 22 agents each ran their own tests, up to 21 at once, although their task said "at most 4 of these at once". The desktop froze and the build had to be stopped. A limit in words holds nobody who does not know of the others. So tests run in one place, by one agent at a time, best on another machine.
-
 ## What makes a build slow
 
 More agents alone change nothing. In the usual build, one agent works alone for much of the time, because a builder waits for the tasks it uses, separate branches have to be merged, and one agent reviews or corrects the whole step. So the cut has to change.
@@ -69,7 +67,7 @@ An ordinary finding has no separate checkers: its fixer tests it before changing
    - `rule_files`: always give it. The agents then start with about 7,000 tokens in place of the full text of every rules file, memory and tool list, and those that write or judge code read these files first. The agents that commit, run the check and join findings do not read them: put what the check has to respect into `check`. Without it they start the usual way.
    - `generated` and `generate`: files that a command writes, and the command.
    - `decisions`: write a decision that comes during the run into this file, not into the plan. The owners of the files carry it out in the next round. One that comes after the last round stands in `still_open`: give it back as `findings`.
-   - `piece_check`: a command that checks the syntax or the types of a builder's own files alone, in seconds. Never tests: the script refuses a command that names them, because all builders would run them at the same moment.
+   - `piece_check`: a command with which one builder checks its own files alone. Give it when it takes seconds: all builders may run it at the same moment, and a limit in words does not hold, because they do not know of each other.
    - `critical: true`: only when every file of the step is money, data safety or a format. Otherwise the contract marks the single pieces, and a single entry of `findings` can carry `critical: true`, which warns its fixer.
 3. Run independent plan steps at the same time, each as its own workflow with its own folder and branch. Steps that change the same files are one step: put them in one run, where the contract settles the shared files. Merge the branches of separate runs one after another.
 4. Run the project's whole test suite once, after the run. Give the failures back to the script as `findings`, with `base` at the current commit: it skips the build, and all owners correct them at once. A batch of faults that comes from elsewhere goes the same way, and needs no `plan`. Each finding is `{ severity, file, also_files, problem, evidence, fix, critical }`.
@@ -98,8 +96,7 @@ Split an audit, research or a review as finely as its work allows.
 
 Look first for what the agents share. When they all send requests to one server or run jobs on one machine, more of them make it slower and give false faults. Then one agent for each server sends the requests in turn and saves the answers. The width goes to the readers of those answers, one for each small area, and to the fixes, which start as soon as a fault is confirmed.
 
-Five things that every such script does:
-- It lets no agent run tests, builds or loops of programs on the computer that somebody works on.
+Four things that every such script does:
 - It puts the same finding together before anybody works on it. In one build, 122 findings of the joined review were about 50 faults.
 - It asks each reviewer for the number of findings beside the list, and asks again when the list is shorter. A reader with ten findings once handed in an empty list.
 - It stops when agents fail in a row. At a usage limit, more agents only fail too.

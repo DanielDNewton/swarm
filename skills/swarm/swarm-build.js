@@ -40,17 +40,14 @@ export const meta = {
 //                the finished work, at most CHECKS times. Without {folder} it runs only at the end. Not the place for a whole
 //                suite. It has to print each result as soon as it has it and to give each test a time limit: one test that hung
 //                once hid the results of seventeen others for a quarter of an hour
-//   piece_check  optional: a command that checks the syntax or the types of a builder's own files alone, in seconds. Never tests:
-//                all builders run it on this computer at the same moment, and a limit in words holds nobody, because they do not
-//                know of each other. A run in which "at most 4" stood there had 21 test runs at once and jammed Windows for an hour
+//   piece_check  optional: the command with which one builder or fixer checks its own files alone against the last commit. Several
+//                of them may run it at the same moment, so it should be light
 //   critical     optional: true puts the whole step on the critical-path rules; use it only when every file is on such a path
 //   findings     optional: skip the build and fix these (for example the failures of the test phase); each is
 //                { severity, file, also_files, problem, evidence, fix, critical }. They count as confirmed: no checkers look at them
 // A run that stops, at a usage limit too, goes on with the same call and resumeFromRunId: finished agents answer from the record.
 const A = typeof args === 'string' ? JSON.parse(args) : args
 for (const k of ['id', 'folder', 'branch', 'base', 'model', 'light_model', ...(A && A.findings ? [] : ['plan'])]) if (!A || !A[k]) throw new Error(`swarm-build: the argument "${k}" is missing`)
-// A path or a word that names tests, but not the words that rule them out.
-if (/\btests?\b|\bspecs?\b|pytest|unittest|vitest|\bjest\b|\bmocha\b/i.test(String(A.piece_check || '').replace(/\b(no|not|never|without)( (a|any|the|run|runs|running))* tests?\b/gi, ''))) throw new Error('swarm-build: `piece_check` names tests. Every builder would run them on this computer at the same moment. It may only check the syntax or the types of single files. Give the tests in `check`, which one agent runs in one place')
 if ((A.generated || []).length && !A.generate) throw new Error('swarm-build: `generated` is given without `generate`, so nobody would write those files')
 const HIGH = { model: A.model, effort: 'high' }
 const MEDIUM = { model: A.model, effort: 'medium' }
@@ -65,11 +62,9 @@ const JOIN_FROM = 8 // from so many findings on, one agent looks for those that 
 // `rule_files` names those. A session that does not know the types uses the usual one.
 const TYPES = { reader: 'swarm:reader', writer: 'swarm:writer' }
 let small = (A.rule_files || []).length > 0, misses = 0, stopped = ''
-// Every agent has a shell, and the computer is somebody's. One agent once ended all Node programs on it, to stop a script of its own.
-// And builders that each ran their own tests once jammed the Windows service that every program start needs, and the desktop with it.
+// Every agent has a shell. One of them once ended all Node programs on the computer, to stop a script of its own.
 const SHELL = `
 
-This computer is somebody's workplace, and many agents share it at this moment. Beside a command that your task names, run no tests, builds, servers or package managers on it: not a single test, not in a copy of the folder, not in a loop. When reading does not settle a question, try one small thing, one program at a time, and leave nothing running.
 To stop something that you started, end that one process by its number. Never end processes by their name (taskkill /IM, Stop-Process -Name, pkill, killall): the work of other agents and people runs on this computer, and such a command ends it too.`
 const once = async (prompt, { as, ruled, ...opts }) => {
   if (stopped) return null

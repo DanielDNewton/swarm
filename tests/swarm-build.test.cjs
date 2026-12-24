@@ -633,11 +633,9 @@ const cases = {
     for (const c of r.calls) assert((c.kind === 'commit' || c.prompt.includes('There is no plan')) && !c.prompt.includes('Read the plan'), c.label)
     await assert.rejects(run({ ...ARGS, plan: undefined }, () => null), /"plan" is missing/)
   },
-  'a piece check that names tests is refused: every builder would run them on this computer at once': async () => {
-    const go = piece_check => run({ ...ARGS, piece_check }, c => c.label === 'contract T' ? contract(N(2)) : undefined)
-    for (const bad of ['bash C:/kit/tests/check.sh <own files and own tests>; at most 4 of these at once', 'npm test -- <files>', 'npx vitest run <file>', 'python -m pytest <file>', 'node --test <file>']) await assert.rejects(go(bad), /names tests/, bad)
-    for (const good of ['npx tsc --noEmit <files>', 'bash -n <file>, and it runs no tests', 'python -m py_compile <file>; never run a test here', undefined]) assert.equal((await go(good)).result.clean, true, String(good))
-    const r = await go('npx tsc --noEmit <files>'); assert(r.calls.length > 4 && r.calls.every(c => c.prompt.includes("somebody's workplace") && c.prompt.includes('not a single test')))
+  'a piece check may run tests: builders and fixers get it as it was given, and those who read do not run anything': async () => {
+    const r = await run({ ...ARGS, piece_check: 'npm test -- <own test files>' }, c => c.label === 'contract T' ? contract(N(2)) : c.label === 'review p1' ? found(finding('src/f1.ts')) : undefined)
+    assert(r.at(/^(build|fix)/).length >= 3 && r.at(/^(build|fix)/).every(c => c.prompt.includes('npm test -- <own test files>'))); assert.equal(r.result.clean, true)
   },
   'every agent of every kind is told once never to end a process by its name': async () => {
     for (const types of [true, false]) {
